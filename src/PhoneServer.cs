@@ -548,7 +548,9 @@ namespace Bestie
             var b = BodyJson(r);
             string text = Json.Str(b, "text") ?? "", image = Json.Str(b, "image");
             if (image != null && !image.StartsWith("data:image/")) image = null;
-            PhoneTurn t = assistant.SubmitFromPhone(text, image, Json.Bool(b, "voice", false));
+            PhoneTurn t = Json.Str(b, "source") == "padcode"
+                ? assistant.SubmitFromPadCode(text, Json.Str(b, "context"))
+                : assistant.SubmitFromPhone(text, image, Json.Bool(b, "voice", false));
             lock (turns)
             {
                 foreach (var old in turns.Where(kv => (DateTime.UtcNow - kv.Value.Created).TotalMinutes > 30).Select(kv => kv.Key).ToList()) turns.Remove(old);

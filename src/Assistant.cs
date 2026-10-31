@@ -176,6 +176,7 @@ namespace Bestie
             public bool Tentative;        // overheard in the answer-back window: maybe not for us (the model may answer [skip])
             public string Heard;          // what they said, without the "(overheard…)" tag
             public PhoneTurn Phone;       // sent from the phone app: the answer goes back there, not out loud here
+            public string Feature;        // ledger label when it isn't plain chat (e.g. "chat (padcode)")
         }
 
         PhoneTurn currentPhone;   // the phone turn the worker is on (worker thread only)
@@ -213,6 +214,47 @@ namespace Bestie
                 p.Settings.AutoLookScreens = false;   // "this" means the phone's photo, not the pc screen (look_at_screen still works)
                 p.Voice = voice;                      // spoken turns think less and answer sooner, like on the pc
                 p.Phone = t;
+                Enqueue(p);
+            });
+            return t;
+        }
+
+        /// <summary>A question from PadCode, the code editor on their iPad (it reaches Bestie through PadCode's
+        /// server on this pc). Runs like a phone message, but as their coding tutor: the open file and the last
+        /// run come along as context, so no pc tools or screens. The context isn't written to the transcript
+        /// or memory, only the question is. Any thread.</summary>
+        internal PhoneTurn SubmitFromPadCode(string text, string context)
+        {
+            var t = new PhoneTurn();
+            text = (text ?? "").Trim();
+            if (text.Length == 0) { t.Fail("ask me something first."); return t; }
+            context = (context ?? "").Trim();
+            if (context.Length > 14000) context = context.Substring(0, 14000) + "\n…(cut off)";
+            RunOnUi(delegate
+            {
+                if (disposed) { t.Fail("bestie is closing."); return; }
+                if (!settings.HasKey) { t.Fail("bestie has no key yet. add it in its settings on your pc."); return; }
+                AssistantMemory.AppendChat("you", text + " _(from padcode on the ipad)_");
+                if (chat != null && !chat.IsDisposed) chat.AppendYou(text + "  [from padcode]", false);
+                var p = new PendingInput();
+                p.Text = text + "\n\n(sent from padcode, the code editor on their ipad. they're learning to code "
+                    + "(python, html, css, javascript) and asked you for help. be their coding tutor and still yourself. "
+                    + "they're new: plain words, short, and use their actual code and line numbers. "
+                    + "hint first: point at the line and the idea, and ask one guiding question. don't hand over a finished fix "
+                    + "or rewrite their program. show the corrected lines only when they ask outright (\"show me\", \"just tell me\") "
+                    + "or after a couple of hints on the same thing, and then only the lines that change. "
+                    + "if they ask what something means or how it works, just teach it, with a tiny example. "
+                    + "put code in ``` fences with the language. no ```ui cards, padcode can't draw them. "
+                    + "don't use pc tools or look at the pc screen: everything you need is below.)"
+                    + (context.Length > 0 ? "\n\n" + context : "");
+                p.Heard = text;
+                p.Ctx = CaptureContext();
+                p.Ctx.UserText = text;
+                p.Settings = settings.Clone();
+                p.Settings.SpeakReplies = false;
+                p.Settings.AutoLookScreens = false;
+                p.Phone = t;
+                p.Feature = "chat (padcode)";
                 Enqueue(p);
             });
             return t;
@@ -839,7 +881,7 @@ namespace Bestie
                     bool last = round == MaxToolRounds - 1;
                     var body = new Dictionary<string, object>();
                     body["model"] = s.Model;
-                    body["_feature"] = p.Voice ? "chat (voice)" : p.Phone != null ? "chat (phone)" : "chat";
+                    body["_feature"] = p.Feature ?? (p.Voice ? "chat (voice)" : p.Phone != null ? "chat (phone)" : "chat");
                     var msgs = new List<object>();
                     msgs.Add(Msg("system", system));
                     foreach (AssistantChatMsg m in history)

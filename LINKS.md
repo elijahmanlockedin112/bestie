@@ -20,6 +20,10 @@
 - Usage page: http://localhost:3000/claude-usage.html (Synaptic must be running)
 - Visual programs kept: `C:\Users\elija\OneDrive\Documents\Bestie\.state\visuals\`
 
+## PadCode (iPad code editor)
+- PadCode's Bestie tab asks Bestie here as a coding tutor: https://elijahman.taileb0bc0.ts.net:8520 (project: `C:\Users\elija\Downloads\Coding Projects\padcode`)
+- It calls `POST /api/ask` with `source: "padcode"` and a `context` (open file, last run) → `Assistant.SubmitFromPadCode`. Ledger feature: `chat (padcode)`.
+
 ## Starts with Windows
 - `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` → `Bestie`. Started from a Claude shell, Bestie's own "live here" toggle writes into Claude's sandboxed registry and Windows never sees it, so launch it with `Start-Process explorer.exe C:\Users\elija\Downloads\Bestie\Bestie.exe`.
 
