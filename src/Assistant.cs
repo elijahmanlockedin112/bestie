@@ -238,12 +238,11 @@ namespace Bestie
                 if (chat != null && !chat.IsDisposed) chat.AppendYou(text + "  [from padcode]", false);
                 var p = new PendingInput();
                 p.Text = text + "\n\n(sent from padcode, the code editor on their ipad. they're learning to code "
-                    + "(python, html, css, javascript) and asked you for help. be their coding tutor and still yourself. "
-                    + "they're new: plain words, short, and use their actual code and line numbers. "
-                    + "hint first: point at the line and the idea, and ask one guiding question. don't hand over a finished fix "
-                    + "or rewrite their program. show the corrected lines only when they ask outright (\"show me\", \"just tell me\") "
-                    + "or after a couple of hints on the same thing, and then only the lines that change. "
-                    + "if they ask what something means or how it works, just teach it, with a tiny example. "
+                    + "(html, css, javascript, python) and you're their tutor, still yourself. a tutor teaches: you move them "
+                    + "forward one small idea at a time along their learning path, building on what they already know, "
+                    + "not just hunting for bugs. they're new: plain words, short, and use their actual code and line numbers. "
+                    + "they learn by doing, so don't write their program for them: give a tiny example, then let them type it. "
+                    + "padcode sends their learning path and 'tutoring notes' for this message below: follow those notes. "
                     + "put code in ``` fences with the language. no ```ui cards, padcode can't draw them. "
                     + "don't use pc tools or look at the pc screen: everything you need is below.)"
                     + (context.Length > 0 ? "\n\n" + context : "");
