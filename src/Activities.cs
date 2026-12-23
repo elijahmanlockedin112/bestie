@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Bestie
 {
@@ -87,7 +88,7 @@ namespace Bestie
         void ResetPose()
         {
             if (Mode == Mode.Egg) return;
-            Pose = Pose.Stand; Face = Face.Normal; Tilt = 0; Sunglasses = false; ArmWave = 0; Bites = 0; PageFlip = 0;
+            Pose = Pose.Stand; Face = Face.Normal; Tilt = 0; Sunglasses = false; ArmWave = 0; Bites = 0; PageFlip = 0; RepAt = -1;
         }
 
         void StepMind(double dt)
@@ -1309,6 +1310,79 @@ namespace Bestie
             if (!Acts.Contains(trick) || Mode == Mode.Held || Mode == Mode.Hidden || Mode == Mode.Egg) return false;
             Interrupt(Trick(trick), "asked");
             return true;
+        }
+
+        // ---- moves on command: "do 20 pushups" means twenty, counted ----
+
+        /// <summary>Body moves it does when told, any number of times (the tricks are its own little routines).</summary>
+        public static readonly string[] Moves = { "pushups", "squats", "jumping jacks", "spins", "waves", "bows" };
+
+        public static string MoveName(string said)
+        {
+            string m = Regex.Replace((said ?? "").Trim().ToLowerInvariant(), @"[\s_-]+", " ");
+            if (Regex.IsMatch(m, @"^push ?ups?$|^press ?ups?$")) return "pushups";
+            if (Regex.IsMatch(m, @"^squats?$|^deep squats?$")) return "squats";
+            if (Regex.IsMatch(m, @"^(jumping )?jacks?$|^jumping jacks?$|^star ?jumps?$")) return "jumping jacks";
+            if (Regex.IsMatch(m, @"^(spins?|twirls?|turns?)$")) return "spins";
+            if (Regex.IsMatch(m, @"^(waves?|waving)$")) return "waves";
+            if (Regex.IsMatch(m, @"^(bows?|bowing)$")) return "bows";
+            return null;
+        }
+
+        public bool DoMove(string move, int count)
+        {
+            move = MoveName(move);
+            if (move == null || Mode == Mode.Held || Mode == Mode.Hidden || Mode == Mode.Egg) return false;
+            Interrupt(MoveRoutine(move, Math.Max(1, Math.Min(100, count))), "asked");
+            return true;
+        }
+
+        static string Counted(int i) { return (i <= 12 ? Lines.Number(i) : i.ToString()) + "."; }
+
+        IEnumerable<Wait> MoveRoutine(string move, int n)
+        {
+            if (Mode == Mode.Wall || Mode == Mode.Ceiling) { LetGo(); yield return Until(() => Mode != Mode.Air, 8); }
+            if (Mode != Mode.Ground) yield break;
+            StopWalking();
+            MarkPlace();
+            CurrentAct = move;
+            if (n >= 10) yield return Say(Rng.Pick(Lines.Number(n) + " " + move + ". watch.", "ok. count with me.", Lines.Number(n) + "? easy."), false, 1.4);
+            else yield return Say(Rng.Pick("ok.", "on it.", "for you? fine."), false, 1.0);
+            bool reps = move == "pushups" || move == "squats" || move == "jumping jacks";
+            if (reps)
+            {
+                Pose = move == "pushups" ? Pose.Pushup : move == "squats" ? Pose.Squat : Pose.Jack;
+                if (move == "pushups") yield return Pause(0.45);   // get down on the floor first
+                for (int i = 1; i <= n; i++)
+                {
+                    // the last third of a long set slows down: it's working
+                    double tired = n >= 8 ? Math.Max(0, (i - n * 0.66) / (n * 0.34)) : 0;
+                    RepLen = (move == "jumping jacks" ? 0.62 : 0.9) * (1 + tired * 0.55);
+                    RepAt = Clock.T;
+                    if (tired > 0.3) Face = Face.Squint;
+                    yield return Pause(RepLen * 0.5);
+                    Say(Counted(i), false, RepLen + 0.4);
+                    if (n >= 8 && (i == (int)(n * 0.7) || (i > n * 0.7 && i % 10 == 0))) Emit("sweat", 1);
+                    yield return Pause(RepLen * 0.5);
+                }
+                RepAt = -1;
+                Pose = Pose.Stand;
+                Face = Face.Happy;
+                if (n >= 8) Emit("sweat", 2);
+                yield return Say(n >= 20 ? Rng.Pick(Lines.Number(n) + ". done. i'm a machine.", "done. feel my arms. actually don't.", Lines.Number(n) + ". never asking me that again? kidding. done.")
+                                         : Rng.Pick("done.", "easy.", "and that's " + Lines.Number(n) + "."), false, 0);
+                yield break;
+            }
+            for (int i = 1; i <= n; i++)
+            {
+                if (move == "spins") { Pose = Pose.Spin; yield return Pause(0.75); }
+                else if (move == "waves") { Pose = Pose.Wave; Face = Face.Happy; yield return Pause(0.7); }
+                else { Pose = Pose.Bow; yield return Pause(0.7); Pose = Pose.Stand; yield return Pause(0.35); }
+                if (n > 1) Say(Counted(i), false, 0.9);
+            }
+            Pose = Pose.Stand;
+            if (move == "spins" && n >= 3) { Face = Face.Dizzy; yield return Say(Fresh(Lines.Spin, 8), false, 0); yield return Pause(1.2); }
+            else if (move == "bows") { Face = Face.Content; yield return Say(Rng.Pick("thank you. thank you.", "you're too kind."), false, 0); }
         }
 
         IEnumerable<Wait> Trick(string act)

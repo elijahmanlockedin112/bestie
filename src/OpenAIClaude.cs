@@ -146,6 +146,86 @@ namespace Bestie
             return r;
         }
 
+        /// <summary>A Messages request sent as is (no chat translation), for callers that speak Claude's own shape
+        /// (the computer agent). Same key, abort and ledger as every other Claude call. Returns the whole message.</summary>
+        public Dictionary<string, object> PostClaudeMessages(Dictionary<string, object> body, int timeoutMs, string feature, string effort)
+        {
+            string model = Json.Str(body, "model") ?? "";
+            string key = ClaudeKey.Get();
+            if (key.Length == 0)
+            {
+                var e = new OpenAIException("i don't have a claude key. it lives in synaptic's .env as ANTHROPIC_API_KEY.", "claude: no key");
+                e.Status = 401;
+                throw e;
+            }
+            byte[] bytes = Encoding.UTF8.GetBytes(Json.Write(body));
+            ClaudeLedger.BeforeCall(model, (int)Json.Num(body, "max_tokens", 4096), bytes.Length);
+            var acc = new ClaudeAcc();
+            HttpWebRequest req = null;
+            Dictionary<string, object> whole = null;
+            try
+            {
+                if (aborted) throw AbortedException();
+                req = (HttpWebRequest)WebRequest.Create(new Uri(ClaudeUrl));
+                req.Method = "POST";
+                req.Timeout = timeoutMs;
+                req.ReadWriteTimeout = timeoutMs;
+                req.UserAgent = "Bestie/1.0";
+                req.ContentType = "application/json";
+                req.Accept = "application/json";
+                req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+                req.Headers["x-api-key"] = key;
+                req.Headers["anthropic-version"] = ClaudeVersion;
+                lock (gate)
+                {
+                    if (aborted) throw AbortedException();
+                    current = req;
+                }
+                req.ContentLength = bytes.Length;
+                using (Stream s = req.GetRequestStream()) s.Write(bytes, 0, bytes.Length);
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                {
+                    acc.RequestId = resp.Headers["request-id"];
+                    string text = ReadAll(resp);
+                    try { whole = Json.Obj(text); } catch { }
+                    if (whole == null) throw new OpenAIException("the big outside said something i couldn't read.", "claude: unparseable response: " + Trunc(text, 200));
+                    acc.TakeWhole(whole);
+                }
+            }
+            catch (WebException ex)
+            {
+                OpenAIException mapped = MapClaude(ex, model);
+                if (acc.RequestId == null && ex.Response != null) { try { acc.RequestId = ex.Response.Headers["request-id"]; } catch { } }
+                RecordClaude(feature, model, effort, acc, mapped.Aborted ? "aborted" : mapped.Message);
+                throw mapped;
+            }
+            catch (IOException ex)
+            {
+                RecordClaude(feature, model, effort, acc, aborted ? "aborted" : "network: " + ex.Message);
+                if (aborted) throw AbortedException();
+                var e = new OpenAIException(NetworkDown, ex.Message);
+                e.Network = true;
+                throw e;
+            }
+            catch (OpenAIException ex)
+            {
+                RecordClaude(feature, model, effort, acc, ex.Aborted ? "aborted" : ex.Message);
+                throw;
+            }
+            catch (Exception ex)
+            {
+                RecordClaude(feature, model, effort, acc, aborted ? "aborted" : ex.GetType().Name + ": " + ex.Message);
+                if (aborted) throw AbortedException();
+                throw new OpenAIException("the big outside said something i couldn't read.", "claude: " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                lock (gate) { if (current == req) current = null; }
+            }
+            RecordClaude(feature, model, effort, acc, acc.StopReason == "refusal" ? "refusal" : null);
+            return whole;
+        }
+
         static void RecordClaude(string feature, string model, string effort, ClaudeAcc a, string error)
         {
             // (priced by the answering model's name when the table knows it, else by the one asked for, e.g. a dated alias)

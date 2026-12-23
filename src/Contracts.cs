@@ -39,6 +39,9 @@ namespace Bestie
         /// Returns false if the trick is unknown or it can't right now (e.g. being held).</summary>
         bool DoTrick(string trick);
 
+        /// <summary>A body move done count times ("20 pushups"); see Creature.Moves. False if unknown or it can't right now.</summary>
+        bool DoMove(string move, int count);
+
         string[] TrickNames { get; }
 
         /// <summary>The creature's feet, in physical screen pixels.</summary>

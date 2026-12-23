@@ -114,17 +114,32 @@ namespace Bestie
 
         public static Brain Load(string path)
         {
-            Brain b = null;
-            if (File.Exists(path))
+            Brain b = TryRead(path);
+            if (b == null && File.Exists(path))
             {
-                try { b = Json.Read<Brain>(File.ReadAllText(path, Encoding.UTF8)); }
-                catch (Exception ex)
+                // a crash mid-save (the PC blue-screened on Nov 29) can leave brain.json empty or zeroed.
+                // keep what's there, then look for the last good copy instead of hatching a stranger.
+                try { File.Copy(path, path + ".broken-" + DateTime.Now.ToString("yyyyMMddHHmmss")); } catch { }
+                var spares = new List<string> { path + ".bak", path + ".tmp" };
+                try
                 {
-                    DebugLog.Write("brain unreadable, keeping a copy: " + ex.Message);
-                    try { File.Copy(path, path + ".broken-" + DateTime.Now.ToString("yyyyMMddHHmmss")); } catch { }
+                    spares.AddRange(new DirectoryInfo(Path.GetDirectoryName(path)).GetFiles(Path.GetFileName(path) + "~RF*.TMP")
+                        .OrderByDescending(f => f.LastWriteTimeUtc).Select(f => f.FullName));
                 }
+                catch { }
+                foreach (var spare in spares)
+                {
+                    b = TryRead(spare);
+                    if (b == null) continue;
+                    DebugLog.Write("brain.json was unreadable; brought " + b.Name + " back from " + Path.GetFileName(spare));
+                    b.FilePath = path;
+                    b.FixNulls();
+                    b.Save();
+                    return b;
+                }
+                DebugLog.Write("brain.json was unreadable and no spare copy worked; hatching a new creature");
             }
-            bool fresh = b == null || string.IsNullOrEmpty(b.Name);
+            bool fresh = b == null;
             if (fresh) b = Hatch();
             b.FilePath = path;
             b.FixNulls();
@@ -163,11 +178,35 @@ namespace Bestie
             try
             {
                 string tmp = FilePath + ".tmp";
-                File.WriteAllText(tmp, Json.Write(this), Encoding.UTF8);
-                if (File.Exists(FilePath)) File.Replace(tmp, FilePath, null);
+                byte[] bytes = new UTF8Encoding(false).GetBytes(Json.Write(this));
+                using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    fs.Write(bytes, 0, bytes.Length);
+                    fs.Flush(true);   // on the disk before the swap, so a crash can't leave a zeroed brain.json
+                }
+                // the previous save stays as brain.json.bak: Load falls back to it if brain.json is ever unreadable
+                if (File.Exists(FilePath)) File.Replace(tmp, FilePath, FilePath + ".bak");
                 else File.Move(tmp, FilePath);
             }
             catch (Exception ex) { DebugLog.Write("brain save failed: " + ex.Message); }
+        }
+
+        /// <summary>The brain in this file, or null when it's missing, empty, zeroed or nameless.</summary>
+        static Brain TryRead(string file)
+        {
+            try
+            {
+                if (!File.Exists(file)) return null;
+                string text = File.ReadAllText(file, Encoding.UTF8).Trim('\0', ' ', '\r', '\n', '\t', '﻿');
+                if (text.Length == 0) return null;
+                var b = Json.Read<Brain>(text);
+                return b == null || string.IsNullOrEmpty(b.Name) ? null : b;
+            }
+            catch (Exception ex)
+            {
+                DebugLog.Write("brain: couldn't read " + Path.GetFileName(file) + ": " + ex.Message);
+                return null;
+            }
         }
 
         /// <summary>Habits fade a little each day, so routines can drift ("it's going through a phase").</summary>

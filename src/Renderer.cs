@@ -73,6 +73,7 @@ namespace Bestie
             double rot = c.Rot + c.Tilt, sq = c.Squash, bob = 0, rope = double.NaN;
             int facing = c.Facing;
             double armB = 25, armF = 25;     // arm angles: 0 = straight down, 90 = sideways, 180 = up
+            double armY = -17;               // where the arms join the body (pushups plant them low, on the floor)
             bool moving = c.Moving || c.Pose == Pose.Walk;
             bool dangle = c.Pose == Pose.Held;
 
@@ -109,6 +110,35 @@ namespace Bestie
                     }
                 case Pose.Read: sq += 0.12; armB = armF = 72; break;
                 case Pose.Eat: sq += 0.12 + (c.Bites < 1 ? Math.Abs(Math.Sin(t * 13)) * 0.04 : 0); armB = 40; armF = 118; break;   // toast up to its mouth
+                case Pose.Pushup:
+                    {
+                        // down on its belly, hands flat on the floor: it presses itself up tall, then sinks, elbows out
+                        // (hands sit on the floor line in both: armY is solved from the squash so the tips touch it)
+                        double d = c.Rep(t);
+                        sq += 0.08 + d * 0.3;
+                        bob = -(1 - d) * 2;
+                        rot += facing * 5;
+                        armB = armF = 12 + d * 40;
+                        armY = -3.4 + d * 2.2;
+                        break;
+                    }
+                case Pose.Squat:
+                    {
+                        double d = c.Rep(t);
+                        sq += d * 0.32;
+                        armB = armF = 25 + d * 70;   // arms out front for balance at the bottom
+                        break;
+                    }
+                case Pose.Jack:
+                    {
+                        double d = c.Rep(t);
+                        armB = armF = 15 + d * 165;
+                        armY = -17 - d * 6;                  // reach: the arms ride up the sides as they go overhead
+                        bob = -Math.Sin(d * Math.PI) * 7;    // a hop out and a hop back in
+                        sq += -0.04 - d * 0.1;               // stretched tall at the top
+                        break;
+                    }
+                case Pose.Bow: rot += facing * 32; armB = 10; armF = 40; break;
             }
             if (c.Face == Face.Dizzy) rot += Math.Sin(t * 6) * 7;
             if (c.Vibing) { bob -= Math.Abs(Math.Sin(t * 6.3)) * 2.2; rot += Math.Sin(t * 3.15) * 5; armF = 60 + Math.Sin(t * 6.3) * 20; }   // bopping along to your music
@@ -128,6 +158,7 @@ namespace Bestie
             if (c.Pose == Pose.Peek) { lx = 0.5; ly = 0.9; }
             if (c.Pose == Pose.Read) { lx = 0.35; ly = 0.75; }   // eyes on the page
             if (c.Pose == Pose.Eat) { lx = 0.6; ly = 0.3; }      // eyes on the toast
+            if (c.Pose == Pose.Bow || c.Pose == Pose.Pushup) { lx = 0.3; ly = 0.8; }   // eyes on the floor
 
             // the rope's back half goes behind everything; its front half is drawn after the body
             var beforeBody = g.Save();
@@ -142,7 +173,7 @@ namespace Bestie
             // feet don't squash, they just stay on the ground
             var feetState = g.Save();
             g.ScaleTransform(s * facing, s);
-            if (c.Pose != Pose.Lie && c.Pose != Pose.Sunbathe)
+            if (c.Pose != Pose.Lie && c.Pose != Pose.Sunbathe && c.Pose != Pose.Pushup)
                 DrawFeet(g, c, t, moving, dangle, feetC, dark);
             g.Restore(feetState);
 
@@ -191,8 +222,8 @@ namespace Bestie
                     g.DrawPath(pen, path);
                 }
 
-                DrawArm(g, -21, -17, armB, -1, body, pen);
-                DrawArm(g, 22, -17, armF, 1, body, pen);
+                DrawArm(g, -21, (float)armY, armB, -1, body, pen);
+                DrawArm(g, 22, (float)armY, armF, 1, body, pen);
                 DrawFace(g, c, looks, t, lx, ly, dark);
                 if (hat != null) DrawHat(g, hat, t, looks);
                 if (c.Pose == Pose.Read) DrawBook(g, c.PageFlip, looks);

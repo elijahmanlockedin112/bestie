@@ -24,7 +24,7 @@ namespace Bestie
             t.Add(Tool("todo_done", "check a to-do off as done.", R("item"), P("item", "string", "its number from todo_list, or its text")));
             t.Add(Tool("todo_remove", "delete a to-do without finishing it.", R("item"), P("item", "string", "its number or text")));
             t.Add(Tool("show_widget", "put a widget on their desktop: to-do list, calendar, now playing, their sticky notes, time blocks, "
-                + "or switches (a live count of their tab/window switches today and in the last hour).", R("kind"),
+                + "or switches (a live count of their realm switches today and in the last hour: coding to youtube counts, editor to their site to docs doesn't).", R("kind"),
                 PE("kind", "which widget", new[] { "todo", "calendar", "music", "note", "timeblocks", "switches" })));
             t.Add(Tool("hide_widget", "take a widget off their desktop.", R("kind"), PE("kind", "which widget", new[] { "todo", "calendar", "music", "note", "timeblocks", "switches" })));
             t.Add(Tool("time_blocks", "their focus timer: blocks of focus (default 90 min) and breaks (default 15 min), on repeat. during a break a bright screen "

@@ -35,6 +35,9 @@ namespace Bestie
         /// <summary>The chat turn, and whether it was spoken (set when the turn runs).</summary>
         public int Turn = -1;
         public bool Voice;
+        /// <summary>They typed or said this to Bestie (chat, voice with its name, the phone): their message can be a command.
+        /// False for overheard speech and PadCode tutoring.</summary>
+        public bool Commanded;
     }
 
     internal sealed partial class AssistantTools
@@ -48,6 +51,9 @@ namespace Bestie
         const int PageTextChars = 6000;
         const int BridgeTimeoutMs = 8000;
         readonly AssistantModule module;
+        // the turn the running tool belongs to (tools run one at a time on the worker), for "did they ask for this?"
+        AssistantTurnContext turnCtx;
+        AssistantSettings turnSettings;
 
         public AssistantTools(AssistantModule module) { this.module = module; }
 
@@ -105,6 +111,11 @@ namespace Bestie
             t.Add(Tool("search_memory", "search memory, notes, journal and past chats.", R("query"), P("query", "string", "text to find")));
             t.Add(Tool("open_url", "open a website or link in a new tab of the user's browser. use this for 'open youtube', 'pull up gmail', etc.", R("url"),
                 P("url", "string", "the link, e.g. https://www.youtube.com (a bare site name like 'youtube' also works)")));
+            t.Add(Tool("youtube_pass", "youtube is banned in the browser on weekdays (saturday and sunday it's open, no pass: just open_url it); this asks for a pass, the same as the 'ask for a pass' button in settings. "
+                + "call it when they want youtube and say what it's for (spoken or typed: 'open youtube, i need it for my markdown video'). "
+                + "pass their reason in their own words: the class, topic, assignment, skill or video. if they gave no reason, ask what it's for in one short line first. "
+                + "you don't decide, the judge does: never reword their reason to get a yes. on a yes, open_url what they wanted right after.", R("reason"),
+                P("reason", "string", "what they need youtube for, in their own words")));
             t.Add(Tool("web_search", "open a web search in the user's browser.", R("query"), P("query", "string", "search words")));
             if (browser)
             {
@@ -138,20 +149,26 @@ namespace Bestie
             if (calendarConnected) AddCalendarTools(t);
             AddExtraTools(t, browser, calendarConnected);
             t.Add(WeatherDef());
+            t.Add(LedDef());
             AddAgentTools(t);
             t.Add(Tool("list_ai_sessions","list the user's claude and chatgpt sessions (claude code, codex, browser tabs, desktop apps) with ids and status.", R()));
             t.Add(Tool("focus_ai_session", "bring one of those sessions to the front.", R("id"), P("id", "string", "session id from list_ai_sessions")));
             t.Add(Tool("new_ai_chat", "start a brand-new claude or chatgpt conversation. only when they name claude or chatgpt; never for other websites (that's open_url).", R("provider"),
                 PE("provider", "which one", new[] { "claude", "chatgpt" })));
             if (ctx != null && ctx.Tricks != null && ctx.Tricks.Length > 0)
-                t.Add(Tool("do_trick", "do one of your little tricks on the desktop.", R("name"), PE("name", "trick", ctx.Tricks)));
+                t.Add(Tool("do_trick", "move your body on the desktop when they tell you to: one of your tricks, or a move done as many times as they say "
+                    + "(\"do 20 pushups\" = pushups, count 20), counted out in your bubble. whatever they tell your body to do goes here; if it isn't on the list, "
+                    + "do the closest one and say so in a few playful words.", R("name"),
+                    PE("name", "trick or move", ctx.Tricks.Concat(Creature.Moves).ToArray()),
+                    P("count", "integer", "how many times, for a move (1-100). default 1")));
             if (s.ShowVisuals)
             {
                 t.Add(Tool("show_visual", "draw an animated, narrated explainer right on their screen: a diagram that builds step by step while it talks them "
                     + "through it, starting from what's on their screen. use it whenever they ask how or why something works, to explain, show, draw or "
                     + "visualize something, how to do something physical (plug in, attach, assemble), or what something on their screen is when a picture "
                     + "would help. follow-ups ('explain more', 'now show the engine', 'how does that lead to X') call it again. it does the talking: after "
-                    + "calling it, reply with at most 4 words.", R("request"),
+                    + "calling it, reply with at most 4 words. when it's done explaining, the board itself asks 2 or 3 quick questions they answer by "
+                    + "clicking the drawing (they can skip or close); their answers go to the board, not to you.", R("request"),
                     P("request", "string", "what to show and explain, in their words, plus anything you know that helps (what's on their screen, what they already understand)")));
                 t.Add(Tool("close_visual", "take the visual explainer off their screen (when they say close it, never mind, got it).", R()));
             }
@@ -165,6 +182,8 @@ namespace Bestie
             Dictionary<string, object> a = null;
             try { if (!string.IsNullOrEmpty(argsJson)) a = Json.Obj(argsJson); } catch { }
             if (a == null) a = new Dictionary<string, object>();
+            turnCtx = ctx;
+            turnSettings = s;
             try
             {
                 switch (name)
@@ -177,6 +196,7 @@ namespace Bestie
                     case "read_journal": return new AssistantToolResult(AssistantMemory.ReadJournal(Json.Str(a, "date"), 3000));
                     case "search_memory": return new AssistantToolResult(AssistantMemory.Search(Json.Str(a, "query") ?? "", 15));
                     case "open_url": return OpenUrl(a);
+                    case "youtube_pass": return YouTubePass(a);
                     case "web_search": return WebSearch(a, s);
                     case "list_tabs": return ListTabs();
                     case "read_tab": return ReadTab(a, s);
@@ -205,6 +225,7 @@ namespace Bestie
                         }
                     case "close_visual": return new AssistantToolResult(module.Visuals.Close());
                     case "weather": return WeatherTool(a);
+                    case "led_panel": return LedTool(a);
                     case "my_routines": return RoutinesTool(a, s, ctx);
                     case "start_brain_dump":
                         module.QueueBrainDump();
@@ -357,6 +378,11 @@ namespace Bestie
         {
             string url = NormalizeUrl(Json.Str(a, "url"));
             if (url == null) return new AssistantToolResult("can't open that. i only open http/https web links.");
+            // The extension shuts every youtube page without a pass, so opening one would only flash the "YouTube is off"
+            // page while we say "done". Say it's shut instead and steer to youtube_pass.
+            if (YouTubeBan.IsBanned(HostOf(url)) && !YouTubeBan.PassUntil.HasValue)
+                return new AssistantToolResult("nothing opened: youtube is banned right now (no pass). if they said what it's for, call youtube_pass "
+                    + "with their words, then open_url again on a yes. if not, ask what it's for (class, topic, video) in one short line.");
             if (!DryRun && YouTubeWatch.IsYouTube(null, HostOf(url), null)) YouTubeWatch.Asked();   // they asked for it: no scolding
             BrowserBridge b = LiveBridge();
             bool done = false;
@@ -375,6 +401,27 @@ namespace Bestie
             if (!done) LaunchUrl(url);
             string host = HostOf(url);
             return new AssistantToolResult("opened " + url, "opened " + host, "you asked me to open " + host + ". i did.");
+        }
+
+        /// <summary>Ask for a youtube pass by voice or chat: the same judge, limits and log as the settings button.</summary>
+        AssistantToolResult YouTubePass(Dictionary<string, object> a)
+        {
+            if (YouTubeBan.WeekendUntil.HasValue)
+                return new AssistantToolResult("it's the weekend: youtube is open till monday, no pass needed. just open_url it.");
+            DateTime? open = YouTubeBan.PassUntil;
+            if (open.HasValue)
+                return new AssistantToolResult("youtube is already open until " + When.Clock(open.Value.ToLocalTime()) + ". just open_url it.");
+            int minutes;
+            string why;
+            bool yes = YouTubeBan.Request(Json.Str(a, "reason"), out minutes, out why);
+            if (yes)
+            {
+                DateTime? until = YouTubeBan.PassUntil;
+                string end = until.HasValue ? When.Clock(until.Value.ToLocalTime()) : "";
+                return new AssistantToolResult("yes: youtube is open for " + minutes + " min (until " + end + "). the judge said: " + why
+                    + " now open_url what they wanted, and tell them the time.", "youtube pass: " + minutes + " min", "you asked for youtube by voice. you got " + minutes + " minutes.");
+            }
+            return new AssistantToolResult("no pass, youtube stays shut. the judge said: " + why + " tell them that in a short line.", "youtube pass: no", null);
         }
 
         AssistantToolResult WebSearch(Dictionary<string, object> a, AssistantSettings s)
@@ -668,6 +715,16 @@ namespace Bestie
         {
             string trick = (Json.Str(a, "name") ?? "").Trim();
             if (trick.Length == 0) return new AssistantToolResult("which trick?");
+            string move = Creature.MoveName(trick);
+            if (move != null)
+            {
+                int n = Math.Max(1, Math.Min(100, (int)Json.Num(a, "count", 1)));
+                bool moved = module.OnUi<bool>(delegate { return module.Host.DoMove(move, n); }, false);
+                if (!moved) return new AssistantToolResult("can't do that right now (maybe i'm being held, or busy).");
+                string what = (n == 1 ? "one" : n.ToString()) + " " + move;
+                return new AssistantToolResult("doing " + what + " right now, counting each one in your bubble. reply with a few words at most.",
+                    "doing " + what, "you told me to do " + what + ". i did.");
+            }
             if (ctx != null && ctx.Tricks != null)
             {
                 string known = ctx.Tricks.FirstOrDefault(t => t.Equals(trick, StringComparison.OrdinalIgnoreCase));

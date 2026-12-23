@@ -50,6 +50,9 @@ namespace Bestie
         readonly CheckBox calWarnBox, autoMemoryBox, wakeBox, followUpBox, actWhenAskedBox;
         readonly TalkKeyBox talkKeyBox;
         readonly Button connectButton, disconnectButton;
+        readonly Label ytStatus, ytResult;
+        readonly TextBox ytBox;
+        readonly Button ytAskButton;
         bool calBusy;
         readonly HotkeyTextBox[] hotkeyBoxes = new HotkeyTextBox[3];
         readonly Label[] hotkeyLabels = new Label[3];
@@ -226,13 +229,15 @@ namespace Bestie
             RefreshHotkeyStatus();
 
             // --- permissions
-            autoLookBox = Check("always look at my screens when i ask something", s.AutoLookScreens);
-            screenBox = Check("look at my screen when you ask me to", s.AllowScreenTool);
+            autoLookBox = Check("always look at my screens when i ask something (off: only during computer control)", s.AutoLookScreens);
+            screenBox = Check("look at my screen when you ask me to (off: use the camera button)", s.AllowScreenTool);
+            autoLookBox.Enabled = false;
+            screenBox.Enabled = false;
             tabsBox = Check("read my browser tabs when you ask me to", s.AllowTabReading);
             Row("allowed", autoLookBox);
             Row("", screenBox);
             Row("", tabsBox);
-            actWhenAskedBox = Check("use my computer without checking first when my message asks for it", s.ActWhenAsked);
+            actWhenAskedBox = Check("do what i ask without checking first (still asks before spending money or signing in)", s.ActWhenAsked);
             Row("", actWhenAskedBox);
             Row("", Note("taking over the mouse and keyboard, running commands. it still stops for anything it thinks is off, and never buys, pays or signs in.", Muted));
             historyBox = Num(4, 200, s.MaxHistoryMessages, S(60));
@@ -247,7 +252,8 @@ namespace Bestie
             Row("", followUpBox);
 
             // --- nosy peeks
-            nosyBox = Check("be nosy (peek at what i'm doing now and then)", s.BeNosy);
+            nosyBox = Check("be nosy (off: bestie doesn't look at your screen on its own)", s.BeNosy);
+            nosyBox.Enabled = false;
             Row("nosy", nosyBox);
             nosyMinutesBox = Num(5, 240, s.NosyMinutes, S(60));
             Row("", Lbl("about every", Ink), nosyMinutesBox, Lbl("minutes", Ink));
@@ -273,6 +279,23 @@ namespace Bestie
                 if (b != null) b.ForgetPairing();
                 browserStatus.Text = "forgot it. the next browser extension that says hi gets paired.";
             }));
+
+            // --- youtube (banned in the browser on weekdays, open all weekend; on a weekday the only way in is an academic ask, and bestie decides)
+            ytStatus = Note(YouTubeBan.StatusText(), Muted);
+            Row("youtube", ytStatus);
+            ytBox = new TextBox();
+            ytBox.Multiline = true;
+            ytBox.AcceptsReturn = false;
+            ytBox.WordWrap = true;
+            ytBox.Width = S(420);
+            ytBox.Height = S(52);
+            ytBox.Font = small;
+            ytBox.MaxLength = 400;
+            Row("", Stack(Note("what do you need it for? name the class, the topic, the video if you know it. only academic reasons get a yes.", Muted), ytBox));
+            ytAskButton = Btn("ask for a pass", delegate { OnAskYouTube(); });
+            ytResult = Note("", Muted);
+            Row("", ytAskButton);
+            Row("", ytResult);
 
             // --- google calendar
             gIdBox = new TextBox();
@@ -345,6 +368,7 @@ namespace Bestie
             browserTimer.Tick += delegate
             {
                 if (!browserStatus.Text.StartsWith("forgot")) browserStatus.Text = BrowserStatusText();
+                ytStatus.Text = YouTubeBan.StatusText();
                 if (!calBusy) { calStatus.Text = owner.Calendar.StatusText; RefreshCalendarButtons(); }
             };
             FormClosed += delegate { owner.ApplyVoiceGain(); };   // undo an unsaved loudness preview
@@ -540,6 +564,36 @@ namespace Bestie
                         testButton.Enabled = true;
                         testResult.Text = result;
                         testResult.ForeColor = ok ? Good : Bad;
+                    });
+                }
+                catch { }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        void OnAskYouTube()
+        {
+            string reason = ytBox.Text.Trim();
+            ytAskButton.Enabled = false;
+            ytResult.ForeColor = Muted;
+            ytResult.Text = "thinking it over…";
+            var t = new Thread(delegate()
+            {
+                int minutes;
+                string why;
+                bool yes = YouTubeBan.Request(reason, out minutes, out why);
+                try
+                {
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        if (IsDisposed) return;
+                        ytAskButton.Enabled = true;
+                        bool weekend = YouTubeBan.WeekendUntil.HasValue;   // nothing to ask for: it's open
+                        ytResult.ForeColor = yes || weekend ? Good : Bad;
+                        ytResult.Text = yes ? "yes, " + minutes + " minutes. " + why : weekend ? why : "no. " + why;
+                        ytStatus.Text = YouTubeBan.StatusText();
+                        if (yes) ytBox.Text = "";
                     });
                 }
                 catch { }

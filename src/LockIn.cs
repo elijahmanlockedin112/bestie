@@ -42,6 +42,7 @@ namespace Bestie
             if (string.IsNullOrEmpty(url) || !Uri.TryCreate(url, UriKind.Absolute, out u)) return null;
             string host = u.Host.ToLowerInvariant();
             if (host == "music.youtube.com" || host == "studio.youtube.com") return null;
+            if (Array.IndexOf(YouTubeBan.NeverBanned, host) >= 0) return null;   // Google sign-in passes through it
             foreach (string d in Distractions) if (host == d || host.EndsWith("." + d, StringComparison.Ordinal)) return d;
             return null;
         }

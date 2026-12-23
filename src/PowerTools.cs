@@ -595,7 +595,7 @@ namespace Bestie
             if (command.Length > 2000) return new AssistantToolResult("keep it to one short command.");
             bool readOnly = ReadOnlyCommand(command);
             AssistantSettings cur = module.CurrentSettings;
-            bool noCheck = asked && cur != null && cur.ActWhenAsked && !AlwaysAsk.IsMatch(command);
+            bool noCheck = Trust.JustDoIt(asked, cur, turnCtx) && !AlwaysAsk.IsMatch(command);
             if (!readOnly && noCheck && !Trust.CommandTrusted(command)) DebugLog.Write("power: ran without checking first (their message asked for it): " + OpenAIClient.Trunc(command, 120));
             if (!readOnly && !noCheck && !Trust.CommandTrusted(command))
             {

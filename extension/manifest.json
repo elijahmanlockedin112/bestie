@@ -1,10 +1,15 @@
 {
   "manifest_version": 3,
   "name": "Bestie bridge",
-  "version": "1.4.0",
-  "description": "lets bestie (the little guy on your desktop) peek at your tabs when you ask. only talks to your own computer.",
+  "version": "1.5.2",
+  "description": "lets bestie (the little guy on your desktop) peek at your tabs when you ask, and keeps youtube shut unless bestie gave you a pass. only talks to your own computer.",
   "minimum_chrome_version": "120",
-  "permissions": ["tabs", "tabGroups", "scripting", "alarms", "search", "storage"],
+  "permissions": ["tabs", "tabGroups", "scripting", "alarms", "search", "storage", "declarativeNetRequest"],
+  "declarative_net_request": {
+    "rule_resources": [{ "id": "youtube_ban", "enabled": true, "path": "youtube_rules.json" }]
+  },
+  "web_accessible_resources": [{ "resources": ["blocked.html", "blocked.css", "blocked.js", "icons/icon48.png"], "matches": ["<all_urls>"] }],
+  "incognito": "spanning",
   "host_permissions": ["http://127.0.0.1:47823/*", "<all_urls>"],
   "background": { "service_worker": "background.js" },
   "action": {

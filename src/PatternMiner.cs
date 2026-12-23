@@ -141,6 +141,9 @@ namespace Bestie
             catch (Exception ex) { DebugLog.Write("patterns: " + what + ": " + ex.Message); }
         }
 
+        /// <summary>An hour this jumpy between realms (and well above their usual) is a scattered hour.</summary>
+        const double ScatteredPerHour = 12;
+
         /// <summary>Hour by hour: when they drift, when they work, when they're scattered.</summary>
         static void HourFacts(List<Behavior.Day> days, StringBuilder sb)
         {
@@ -153,9 +156,9 @@ namespace Bestie
                 var at = new double[24]; var dr = new double[24]; var wk = new double[24]; var sw = new int[24];
                 var what = new Dictionary<string, double>[24];
                 for (int h = 0; h < 24; h++) what[h] = new Dictionary<string, double>();
+                foreach (DateTime t in SwitchCount.Replay(d.Uses)) if (t.Date == d.Date) sw[t.Hour]++;   // realm switches, like the widget
                 foreach (Behavior.Span s in d.Uses)
                 {
-                    if (s.From.Date == d.Date) sw[s.From.Hour]++;
                     for (DateTime t = s.From; t < s.To && t.Date == d.Date; )
                     {
                         DateTime next = t.Date.AddHours(t.Hour + 1);
@@ -186,10 +189,10 @@ namespace Bestie
                       .Append(" days (avg ").Append(Math.Round(workMin[h] / workDays[h])).Append(" min)\n");
             var all = switches.SelectMany(x => x).ToList();
             double typical = Median(all);
-            var scattered = Enumerable.Range(0, 24).Where(h => switches[h].Count >= 2 && Median(switches[h]) >= typical * 1.6 && Median(switches[h]) >= 30)
+            var scattered = Enumerable.Range(0, 24).Where(h => switches[h].Count >= 2 && Median(switches[h]) >= typical * 1.6 && Median(switches[h]) >= ScatteredPerHour)
                 .OrderByDescending(h => Median(switches[h])).Take(2).ToList();
             foreach (int h in scattered)
-                sb.Append("scattered hour ").Append(Hour(h)).Append(": ~").Append(Math.Round(Median(switches[h]))).Append(" window switches an hour vs ~")
+                sb.Append("scattered hour ").Append(Hour(h)).Append(": ~").Append(Math.Round(Median(switches[h]))).Append(" realm switches an hour (coding to youtube and the like) vs ~")
                   .Append(Math.Round(typical)).Append(" usually (").Append(switches[h].Count).Append(" days)\n");
         }
 

@@ -107,6 +107,7 @@ namespace Bestie
         string pinnedId;
         long lastSeenTicks;                           // DateTime.UtcNow.Ticks of the last request from the paired extension
         int pollGeneration;
+        bool nudged;   // under gate: answer the waiting poll right away
         int nextCommandId;
         int openConnections;
         bool wasConnected;
@@ -245,6 +246,12 @@ namespace Bestie
             if (!cmd.Ok)
                 throw new BridgeException(string.IsNullOrEmpty(cmd.Error) ? "the browser said no, but not why" : cmd.Error);
             return cmd.Result;
+        }
+
+        /// <summary>Answer the extension's waiting poll now, so state that rides on every answer (the youtube pass) lands in a second.</summary>
+        public void Nudge()
+        {
+            lock (gate) { nudged = true; Monitor.PulseAll(gate); }
         }
 
         /// <summary>Forget which extension we trust. The next extension to call in gets pinned.</summary>
@@ -395,6 +402,8 @@ namespace Bestie
             string extId = ExtensionId(req.Header("Origin"));
             string path = req.Path.Length > 1 ? req.Path.TrimEnd('/') : req.Path;
 
+            if (path == "/focus" || path == "/judge") return Focus(req, path);
+
             if (req.Method == "OPTIONS") return Preflight(req, extId);
 
             if (path == "/ping")
@@ -438,6 +447,71 @@ namespace Bestie
             return res;
         }
 
+        // Pages that may ask "what's in front of me?" (the Momentum focus app). Exact origins only, so no other
+        // site open in the browser can read this. Nothing here is writable: it only says what Bestie already sees.
+        static readonly string[] FocusPages =
+        {
+            "http://localhost:5173", "http://127.0.0.1:5173", "http://[::1]:5173",
+            "http://localhost:4173", "http://127.0.0.1:4173", "http://[::1]:4173",
+            "https://elijahman.taileb0bc0.ts.net:5173"
+        };
+
+        /// <summary>GET /focus: the app, the focused tab's site, its title and the rough bucket (video, social, school...)
+        /// of whatever is in front of the user right now, plus whether the browser extension is connected.</summary>
+        Response Focus(Request req, string path)
+        {
+            string origin = req.Header("Origin");
+            string allowed = null;
+            if (origin != null)
+            {
+                string o = origin.Trim().TrimEnd('/');
+                foreach (string p in FocusPages) if (string.Equals(p, o, StringComparison.OrdinalIgnoreCase)) { allowed = p; break; }
+            }
+            if (allowed == null)
+            {
+                Reject("focus: page not allowed", origin ?? "(none)");
+                return new Response(403, Err("that page isn't on my list"));
+            }
+            Response r;
+            if (req.Method == "OPTIONS")
+            {
+                r = new Response(204, null);
+                r.Headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS";
+                r.Headers["Access-Control-Allow-Headers"] = "Content-Type";
+                r.Headers["Access-Control-Max-Age"] = "600";
+                if (req.Header("Access-Control-Request-Private-Network") != null)
+                    r.Headers["Access-Control-Allow-Private-Network"] = "true";
+            }
+            else if (path == "/judge")
+            {
+                // POST {goal, app, site, title}: does that count as work toward the goal? (MomentumJudge rate-limits and caches)
+                if (req.Method != "POST") return NotAllowed();
+                Dictionary<string, object> q = ParseBody(req.Body);
+                if (q == null) return new Response(400, Err("that wasn't json i could read"));
+                r = new Response(200, MomentumJudge.Judge(Json.Str(q, "goal"), Json.Str(q, "app"), Json.Str(q, "site"), Json.Str(q, "title"), Json.Bool(q, "deep", false)));
+                r.Headers["Cache-Control"] = "no-store";
+            }
+            else if (req.Method != "GET") return NotAllowed();
+            else
+            {
+                string app, site, title, cat;
+                bool fresh = Behavior.Now(out app, out site, out title, out cat);
+                Dictionary<string, object> d = Hi();
+                d["browser"] = Connected;
+                d["fresh"] = fresh;
+                d["idle"] = Math.Round(Native.IdleSeconds());
+                d["front"] = app;   // (the "app" key already says this is bestie)
+                d["site"] = site;
+                d["title"] = title;
+                d["cat"] = cat;
+                r = new Response(200, d);
+                r.Headers["Cache-Control"] = "no-store";
+            }
+            r.Headers["Access-Control-Allow-Origin"] = allowed;
+            r.Headers["Vary"] = "Origin";
+            return r;
+        }
+
         Response Preflight(Request req, string extId)
         {
             if (extId == null || !MayTalk(extId))
@@ -463,7 +537,9 @@ namespace Bestie
                 DebugLog.Write("bridge: hello from " + (name ?? "some browser") + " (extension " + (ver ?? "?") + ")");
             browserName = name;
             extensionVersion = ver;
-            return new Response(200, Hi());
+            Dictionary<string, object> hi = Hi();
+            hi["youtube"] = YouTubeBan.State();
+            return new Response(200, hi);
         }
 
         Response TabsIn(Dictionary<string, object> body)
@@ -493,6 +569,7 @@ namespace Bestie
                 Monitor.PulseAll(gate);   // an older poll (say, from a service worker that died) steps aside
                 while (running && mine == pollGeneration)
                 {
+                    if (nudged) { nudged = false; break; }   // something the extension should hear now (a youtube pass)
                     if (queue.Count > 0)
                     {
                         if (ClientGone(req.Socket)) { gone = true; break; }
@@ -520,6 +597,7 @@ namespace Bestie
             }
             var body = new Dictionary<string, object>();
             body["commands"] = list;
+            body["youtube"] = YouTubeBan.State();
             var r = new Response(200, body);
             r.Delivering = batch;
             return r;

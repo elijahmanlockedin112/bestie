@@ -1,0 +1,12 @@
+[
+  {
+    "id": 1,
+    "priority": 1,
+    "action": { "type": "redirect", "redirect": { "extensionPath": "/blocked.html" } },
+    "condition": {
+      "requestDomains": ["youtube.com", "youtu.be", "youtube-nocookie.com", "youtubekids.com"],
+      "excludedRequestDomains": ["accounts.youtube.com"],
+      "resourceTypes": ["main_frame"]
+    }
+  }
+]

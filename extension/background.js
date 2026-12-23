@@ -85,7 +85,8 @@ async function send(path, body, timeoutMs = 10000) {
 }
 
 async function hello() {
-  await send("/hello", { browser: browserName(), extensionVersion: chrome.runtime.getManifest().version });
+  const hi = await send("/hello", { browser: browserName(), extensionVersion: chrome.runtime.getManifest().version });
+  if (hi && hi.youtube) await setPass(hi.youtube.passUntil);
   saidHello = true;
   await setStatus(true);
   schedulePush(0);
@@ -110,6 +111,7 @@ async function loop() {
         const data = await send("/poll", {}, POLL_TIMEOUT_MS);
         backoff = MIN_BACKOFF_MS;
         await setStatus(true);
+        if (data.youtube) await setPass(data.youtube.passUntil);
         for (const cmd of data.commands || []) run(cmd);   // answers go back on their own
         await chrome.runtime.getPlatformInfo();             // any extension API call resets the idle timer
       } catch (e) {
@@ -683,6 +685,118 @@ function pressCalendarSave() {
   return "clicked";
 }
 
+// ---------------------------------------------------------------- youtube ban
+// YouTube is shut on weekdays and open all weekend (weekendEnd). The static rule in youtube_rules.json sends every youtube page load to blocked.html,
+// so the ban holds even when Bestie isn't running or this worker is asleep. The only way in is a pass
+// Bestie gives after an academic request (Bestie settings -> youtube). A pass is a session rule that
+// lets youtube through until it ends; session rules vanish when the browser restarts, so the pass end
+// time also lives in storage.local and is put back on startup. Bestie is the source of truth: every
+// poll answer carries {youtube: {passUntil}} (ms since epoch, 0 = no pass).
+
+const YT_HOSTS = ["youtube.com", "youtu.be", "youtube-nocookie.com", "youtubekids.com"];
+// Never banned: every Google sign-in hops through accounts.youtube.com/accounts/SetSID to set its cookie, then moves on.
+// Blocking it broke Google sign-in (Google Ads, Dec 14). It shows no videos. Same list as YouTubeBan.NeverBanned.
+const YT_NEVER_BANNED = ["accounts.youtube.com"];
+const YT_ALLOW_RULE = 1001;   // session rule, priority 3: the pass
+const YT_BAN_RULE = 1002;     // dynamic rule, priority 2: the ban, remembering which page you tried (static rule 1 is the fallback)
+const YT_PASS_ALARM = "youtube-pass-end";
+
+// The page you tried to open rides along after "?from=" (raw, not encoded; blocked.js reads everything after it).
+async function ensureBanRule() {
+  try {
+    await chrome.declarativeNetRequest.updateDynamicRules({
+      removeRuleIds: [YT_BAN_RULE],
+      addRules: [{
+        id: YT_BAN_RULE,
+        priority: 2,
+        action: { type: "redirect", redirect: { regexSubstitution: chrome.runtime.getURL("blocked.html") + "?from=\\0" } },
+        condition: {
+          regexFilter: "^https?://([a-z0-9-]+\\.)*(youtube\\.com|youtu\\.be|youtube-nocookie\\.com|youtubekids\\.com)([/?#].*)?$",
+          excludedRequestDomains: YT_NEVER_BANNED,
+          resourceTypes: ["main_frame"],
+        },
+      }],
+    });
+  } catch (e) { /* the static rule still blocks */ }
+}
+
+function isYouTube(url) {
+  let u;
+  try { u = new URL(url || ""); } catch (e) { return false; }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return false;
+  const host = u.hostname.toLowerCase();
+  if (YT_NEVER_BANNED.includes(host)) return false;
+  return YT_HOSTS.some((h) => host === h || host.endsWith("." + h));
+}
+
+// Weekends are free: all Saturday and Sunday (this computer's clock) youtube is open with no pass.
+// Same rule as YouTubeBan.WeekendUntil in Bestie; it lives here too so it holds when Bestie is closed.
+// Monday 12:00 am (ms) while it's the weekend, else 0.
+function weekendEnd(now = new Date()) {
+  const day = now.getDay();   // 0 = Sunday, 6 = Saturday
+  if (day !== 0 && day !== 6) return 0;
+  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() + (day === 6 ? 2 : 1));
+  return monday.getTime();
+}
+
+// The next Saturday 12:00 am (ms), when the ban lifts by itself.
+function nextWeekendStart(now = new Date()) {
+  const ahead = (6 - now.getDay() + 7) % 7 || 7;
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() + ahead).getTime();
+}
+
+// The pass Bestie gave, as stored (0 = none).
+async function storedPass() {
+  try { const { ytPassUntil } = await chrome.storage.local.get("ytPassUntil"); return Number(ytPassUntil) || 0; }
+  catch (e) { return 0; }
+}
+
+// When youtube shuts again: the end of the pass or of the weekend, whichever is later.
+async function passUntil() { return Math.max(await storedPass(), weekendEnd()); }
+
+async function passOpen() { return (await passUntil()) > Date.now(); }
+
+// Make the browser match the pass: allow rule + end alarm while it runs, nothing (and youtube tabs shut) once it's
+// over, with an alarm to open it again on Saturday.
+async function applyPass() {
+  const until = await passUntil();
+  const open = until > Date.now();
+  try {
+    await chrome.declarativeNetRequest.updateSessionRules({
+      removeRuleIds: [YT_ALLOW_RULE],
+      addRules: open ? [{
+        id: YT_ALLOW_RULE,
+        priority: 3,
+        action: { type: "allow" },
+        condition: { requestDomains: YT_HOSTS, resourceTypes: ["main_frame"] },
+      }] : [],
+    });
+  } catch (e) { /* nothing to do; the static ban still holds */ }
+  if (open) chrome.alarms.create(YT_PASS_ALARM, { when: until });
+  else { chrome.alarms.create(YT_PASS_ALARM, { when: nextWeekendStart() }); await shutYouTubeTabs(); }
+}
+
+async function setPass(until) {
+  until = Number(until) || 0;
+  if (until && until <= Date.now()) until = 0;
+  if (until === (await storedPass())) return;
+  await chrome.storage.local.set({ ytPassUntil: until });
+  await applyPass();
+}
+
+// Any youtube tab left open (or restored from history) goes to the blocked page.
+async function shutYouTubeTabs() {
+  if (await passOpen()) return;
+  let tabs = [];
+  try { tabs = await chrome.tabs.query({}); } catch (e) { return; }
+  for (const t of tabs) if (isYouTube(t.url || t.pendingUrl)) shutTab(t.id, t.url || t.pendingUrl);
+}
+
+function shutTab(tabId, url) {
+  const page = chrome.runtime.getURL("blocked.html") + "?from=" + String(url || "").slice(0, 1500);
+  chrome.tabs.update(tabId, { url: page }).catch(() => {});
+}
+
 // ---------------------------------------------------------------- small stuff
 
 function browserName() {
@@ -719,10 +833,16 @@ function startHeartbeat() {
 
 // ---------------------------------------------------------------- wiring (all listeners at top level)
 
-chrome.runtime.onInstalled.addListener(() => { startHeartbeat(); wake(); });
-chrome.runtime.onStartup.addListener(() => { startHeartbeat(); wake(); });
-chrome.alarms.onAlarm.addListener((alarm) => { if (alarm.name === HEARTBEAT) wake(true); });
-chrome.runtime.onMessage.addListener((msg) => { if (msg && msg.type === "wake") wake(true); });
+chrome.runtime.onInstalled.addListener(() => { startHeartbeat(); wake(); applyPass(); });
+chrome.runtime.onStartup.addListener(() => { startHeartbeat(); wake(); applyPass(); });
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === HEARTBEAT) wake(true);
+  if (alarm.name === YT_PASS_ALARM) applyPass();
+});
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (msg && msg.type === "wake") wake(true);
+  if (msg && msg.type === "youtube-pass") { passUntil().then((until) => reply({ until, weekend: weekendEnd() > 0 })); return true; }
+});
 
 chrome.tabs.onCreated.addListener(() => schedulePush());
 chrome.tabs.onRemoved.addListener(() => schedulePush());
@@ -732,9 +852,12 @@ chrome.tabs.onAttached.addListener(() => schedulePush());
 chrome.tabs.onReplaced.addListener(() => schedulePush());
 chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
   if ("title" in info || "url" in info || "status" in info || "audible" in info || "pinned" in info) schedulePush();
+  // back/forward cache and prerendered pages skip the network rule; catch them here
+  if ("url" in info && isYouTube(info.url)) passOpen().then((open) => { if (!open) shutTab(tabId, info.url); });
   if (classify((tab && tab.url) || info.url).ai) scanSoon();   // an AI tab changed: check it right away
 });
 chrome.windows.onFocusChanged.addListener(() => schedulePush());
 
 chrome.alarms.get(HEARTBEAT).then((a) => { if (!a) startHeartbeat(); });
+ensureBanRule().then(applyPass);
 loop();   // every time the service worker starts, for whatever reason

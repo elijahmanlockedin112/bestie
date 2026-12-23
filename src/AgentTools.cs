@@ -34,6 +34,7 @@ namespace Bestie
             t.Add(Tool("check_claude", "see what their coding agents are up to: their agent office (vibe code central: who's working, who's waiting on them, how "
                 + "locked in they've been today, and the jobs you handed over) plus any claude code session: still working or done, and the last thing it said.", R(),
                 P("project", "string", "the project, job or agent name, if they said one; empty for the whole picture")));
+            t.Add(ClaudeAppDef());
             t.Add(Tool("delegate_to_claude", "hand a job to claude (their claude subscription, not your openai key): anything to do with code (build an app, add a feature, "
                 + "fix a bug, scripts) and anything token-heavy (research, long writing, going through documents or lots of files, big plans). coding jobs go to a "
                 + "claude agent in their agent office (vibe code central), which works on its own; other jobs open a claude window that asks them before running "
@@ -67,10 +68,11 @@ namespace Bestie
                 P("personality", "string", "hire/change: how it should talk or work, if they described it"),
                 P("sure", "boolean", "true only after they confirmed something you warned about (firing a busy agent, using a signed-out one)")));
             t.Add(Tool("use_computer", "operate their computer yourself (mouse, keyboard, screen) for anything the other tools don't cover: using apps, clicking through "
-                + "websites, settings in apps, filling in things, and finishing what another tool couldn't. it takes over the mouse and keyboard until done; they can "
+                + "websites, settings in apps, filling in forms, and finishing what another tool couldn't. it takes over the mouse and keyboard until done; they can "
                 + "press esc to stop it. small jobs start right away; bigger ones ask them first, unless their message asked for it and they've turned on "
-                + "\"use my computer without checking first\".", R("task", "small"),
-                P("task", "string", "exactly what to get done, with every detail they gave"),
+                + "\"do what i ask without checking first\".", R("task", "small"),
+                P("task", "string", "exactly what to get done, with every detail they gave and any text you wrote for it (the appeal, the message, the answers). "
+                    + "when they want it sent, submitted or posted, end the task with that in so many words (\"...then click Submit and check it went through\")"),
                 P("small", "boolean", "true for a quick, harmless job in an app that's already open or easy to open (pick a song, press a button, scroll, open a menu, "
                     + "switch tabs). false for anything longer, or that sends, buys, deletes, signs in, changes settings or touches their files"),
                 P("asked", "boolean", "true when their message asked for this, in so many words or clearly implied ('my music's too loud' -> turning it down); "
@@ -106,6 +108,7 @@ namespace Bestie
                 case "manage_agents": return ManageAgents(a);
                 case "media_control": return MediaControl(Json.Str(a, "action") ?? "", (int)Json.Num(a, "times", 1));
                 case "check_claude": return CheckClaude(Json.Str(a, "project") ?? "");
+                case "message_claude_app": return MessageClaudeApp(a);
                 case "use_computer": return UseComputer(Json.Str(a, "task") ?? "", Json.Bool(a, "small", false), Json.Bool(a, "asked", false), s);
             }
             return FileTool(name, a) ?? BehaviorTool(name, a) ?? SystemTool(name, a) ?? PowerTool(name, a) ?? PhoneTool(name, a) ?? PhoneLinkTool(name, a) ?? AlexaTool(name, a, s) ?? ShopTool(name, a) ?? WatchTool(name, a) ?? TerminalTool(name, a) ?? RadioTool(name, a) ?? MorningShowTool(name, a) ?? SecondBrainTool(name, a) ?? PlanTool(name, a) ?? PatternTool(name, a, s);
@@ -802,7 +805,7 @@ namespace Bestie
             // small, harmless jobs just go (with a tight step budget, esc, and the banner), and so do jobs in places they
             // don't need to be asked about (music, video, quick look-ups, apps they trust), and jobs their message asked for
             // when they've said not to check first. anything else: they say yes first.
-            bool noCheck = asked && s.ActWhenAsked;
+            bool noCheck = Trust.JustDoIt(asked, s, turnCtx, task);
             if (noCheck && !small) DebugLog.Write("computer: didn't check first (their message asked for it, and that setting is on)");
             if (!small && !noCheck && !Trust.SafeComputerTask(task))
             {

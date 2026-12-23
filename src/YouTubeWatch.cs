@@ -124,6 +124,7 @@ namespace Bestie
             {
                 string s = site.ToLowerInvariant();
                 if (s == "music.youtube.com" || s == "studio.youtube.com") return false;
+                if (Array.IndexOf(YouTubeBan.NeverBanned, s) >= 0) return false;   // Google sign-in passes through it
                 return s == "youtube.com" || s == "youtu.be" || s.EndsWith(".youtube.com", StringComparison.Ordinal);
             }
             if (string.IsNullOrEmpty(title) || Array.IndexOf(Browsers, (app ?? "").ToLowerInvariant()) < 0) return false;

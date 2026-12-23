@@ -70,8 +70,10 @@ namespace Bestie
         public string OpenAiVoice = DefaultOpenAiVoice;
         public string TtsVoice = "";            // installed SAPI voice name, "" = system default
         public int TtsRate = 0;                 // -10..10 (windows voice)
-        public bool AutoLookScreens = true;     // attach every monitor to every message
-        public bool BeNosy = true;              // occasional peek + one remark (the creature schedules it)
+        // Off for good (owner, Dec 17): Bestie only sees the screen during computer control or when they press the camera
+        // button. These stay as properties so old settings files and the form still load, but they can't be turned on.
+        public bool AutoLookScreens { get { return false; } set { } }   // was: attach every monitor to every message
+        public bool BeNosy { get { return false; } set { } }            // was: a peek at the screen now and then + one remark
         public int NosyMinutes = 20;            // "about every N minutes"
         public bool SpeakNosy = false;          // say peek remarks out loud (also needs SpeakReplies)
         public string NosySkipList = DefaultNosySkipList;
@@ -94,7 +96,7 @@ namespace Bestie
         public string HotkeyVoice = DefaultHotkeyVoice;
         public string HotkeyScreen = "";        // "" = off
         public string TalkKey = Bestie.TalkKey.Default;   // hold to talk ("F9, MediaNextTrack": keys on their own, no modifiers); "" = off
-        public bool AllowScreenTool = true;
+        public bool AllowScreenTool { get { return false; } set { } }   // was: the look_at_screen tool in normal chat (see AutoLookScreens)
         public bool AllowTabReading = true;
         public int MaxHistoryMessages = 24;
         public int MaxReplyTokens = 1200;

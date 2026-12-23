@@ -24,7 +24,7 @@ namespace Bestie
 
     public enum Mode { Ground, Air, Wall, Ceiling, Held, Hidden, Egg }
     public enum Face { Normal, Happy, Sleep, Dizzy, Surprised, Squint, Content, Think }
-    public enum Pose { Stand, Walk, Sit, Lie, Dance, Sing, Sniff, Peek, Climb, Held, Crouch, Egg, Wave, Exercise, Sunbathe, Spin, JumpRope, Read, Eat }
+    public enum Pose { Stand, Walk, Sit, Lie, Dance, Sing, Sniff, Peek, Climb, Held, Crouch, Egg, Wave, Exercise, Sunbathe, Spin, JumpRope, Read, Eat, Pushup, Squat, Jack, Bow }
 
     public class Particle
     {
@@ -74,6 +74,15 @@ namespace Bestie
         public bool Sunglasses;
         public double Bites;       // Pose.Eat: how much toast is left (1 = a whole slice)
         public double PageFlip;    // Pose.Read: >0 while a page is turning
+        public double RepAt = -1, RepLen = 0.9;   // counted moves: when the current rep started (Clock.T) and how long it takes
+
+        /// <summary>Where the current rep is: 0 at the top, 1 at the bottom, back to 0 when it's done.</summary>
+        public double Rep(double t)
+        {
+            if (RepAt < 0 || RepLen <= 0) return 0;
+            double p = (t - RepAt) / RepLen;
+            return p <= 0 || p >= 1 ? 0 : 0.5 - 0.5 * Math.Cos(p * 2 * Math.PI);
+        }
         /// <summary>The shop's try-on: worn instead of what it really wears (slot -> item id). Null = the real outfit.</summary>
         public Dictionary<string, string> PreviewWear;
         public double Alpha = 1;

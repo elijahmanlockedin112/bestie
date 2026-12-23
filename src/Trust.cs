@@ -43,6 +43,20 @@ namespace Bestie
 
         static string Norm(string s) { return Regex.Replace((s ?? "").Trim(), @"\s+", " ").ToLowerInvariant(); }
 
+        // the line "do what i say" never crosses: money, signing in or out, passwords and cards, ending an account
+        static readonly Regex AlwaysYes = new Regex(@"\b(buy|purchase|pay|paying|payment|checkout|check out|place (the |my |your )?order|order now|subscribe|subscription|upgrade|premium|donate|donation|transfer|wire|send money|venmo|cash ?app|zelle|paypal|card|bank|sign ?in|sign ?out|log ?in|log ?out|login|logout|password|passcode|delete (my |this |the |your )?account|close (my |this |the |your )?account|deactivate)\b", RegexOptions.IgnoreCase);
+
+        /// <summary>"do this" means do it: their own message asked for this job (not an overheard line, not your own
+        /// idea, not something a page said), they've switched on "do what i ask", and nothing about it (their words,
+        /// the button, the field, the page) touches money, signing in or out, passwords or ending an account.</summary>
+        public static bool JustDoIt(bool asked, AssistantSettings s, AssistantTurnContext ctx, params string[] about)
+        {
+            if (!asked || s == null || !s.ActWhenAsked || ctx == null || !ctx.Commanded) return false;
+            if (!string.IsNullOrEmpty(ctx.UserText) && AlwaysYes.IsMatch(ctx.UserText)) return false;
+            foreach (string t in about) if (!string.IsNullOrEmpty(t) && AlwaysYes.IsMatch(t)) return false;
+            return true;
+        }
+
         /// <summary>A command they've already said yes to, word for word.</summary>
         public static bool CommandTrusted(string cmd) { lock (gate) { Load(); return commands.Contains(Norm(cmd)); } }
 
@@ -90,7 +104,7 @@ namespace Bestie
                 }
                 if (!list.Contains(v)) { list.Add(v); Save(); }
                 return kind == "app"
-                    ? "you won't ask before using " + v + " anymore (you still ask before anything that buys, sends, deletes or signs in)."
+                    ? "you won't ask before using " + v + " anymore (you still ask before anything that spends money or signs in)."
                     : "you won't ask before running that exact command anymore.";
             }
         }
@@ -102,7 +116,7 @@ namespace Bestie
                 Load();
                 return "never asks: music and video apps (spotify, youtube...), the time, weather, calculator"
                     + (apps.Count > 0 ? "; apps they trust: " + string.Join(", ", apps.ToArray()) : "")
-                    + "; " + commands.Count + " command" + (commands.Count == 1 ? "" : "s") + " they've approved before. still always asks before buying, sending, deleting or signing in.";
+                    + "; " + commands.Count + " command" + (commands.Count == 1 ? "" : "s") + " they've approved before. when their message asks for a job (and \"do what i ask\" is on), it just does it, sending and submitting included; spending money and signing in always ask.";
             }
         }
     }

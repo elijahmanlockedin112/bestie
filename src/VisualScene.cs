@@ -36,6 +36,14 @@ namespace Bestie
         public double PulseStart = -1, HideStart = -1;
         public float TurnFrom, TurnTo, PivotX = float.NaN, PivotY = float.NaN;   // "turn": to an angle (degrees) about a hinge
         public double TurnStart = -1, TurnDur = 1.2;
+        public float Scale = 1;                  // an object shrunk to fit its free space (it and its parts)
+        public float TextScale = 1;              // a text shrunk to fit the free space it was given
+        // where its label (or, for a text, the words themselves) was placed by the layout (VisualLayout.cs), board
+        // units, at rest: inside it, or beside it with a pointer line to SpotAnchor
+        public RectangleF Spot = RectangleF.Empty, SpotFrom = RectangleF.Empty;
+        public double SpotAt = -1;
+        public bool SpotInside, SpotLeader;
+        public PointF SpotAnchor, SpotRef;
         public bool OnScreen { get { return Kind == "mark"; } }
     }
 
@@ -59,7 +67,7 @@ namespace Bestie
         public double LastItemAt = -1;
     }
 
-    internal sealed class VisualScene
+    internal sealed partial class VisualScene
     {
         public const float BoardW = 1000, BoardH = 680;
         public string Title = "";
@@ -109,6 +117,13 @@ namespace Bestie
                 Steps.Add(s);
                 return true;
             }
+            if (t == "check" || t == "ask" || t == "quiz" || t == "question")
+            {
+                VisualCheck c = ParseCheck(d);
+                if (c == null) return false;
+                if (Checks.Count < 3) Checks.Add(c);
+                return true;
+            }
             if (Steps.Count == 0) Steps.Add(new VisualStep());
             VisualStep step = Steps[Steps.Count - 1];
             if (t == "rotate" || t == "tilt" || t == "swing") t = "turn";
@@ -137,10 +152,11 @@ namespace Bestie
             if (t == "highlight" || t == "ring") t = "mark";
             if (t == "cube" || t == "block" || t == "cuboid" || t == "box3") t = "box3d";
             if (t == "can" || t == "cyl") t = "cylinder";
+            if (t == "object" || t == "group" || t == "thing") t = "obj";
             bool sphere = t == "sphere" || t == "ball";
             if (sphere) t = "circle";
             if (t != "box" && t != "circle" && t != "ellipse" && t != "poly" && t != "line" && t != "arrow" && t != "text" && t != "grid" && t != "mark"
-                && t != "box3d" && t != "cylinder") return null;
+                && t != "box3d" && t != "cylinder" && t != "obj") return null;
             var e = new VisualElement();
             e.Kind = t;
             e.Id = Json.Str(d, "id") ?? ("_" + (++autoId));
@@ -148,7 +164,8 @@ namespace Bestie
             e.Label = Json.Str(d, "label");
             e.LabelAt = (Json.Str(d, "labelAt") ?? Json.Str(d, "label_at") ?? "").ToLowerInvariant();
             e.Text = Json.Str(d, "text") ?? e.Label ?? "";
-            e.Fill = (Json.Str(d, "fill") ?? (t == "line" || t == "arrow" || t == "text" || t == "mark" ? "none" : "soft")).ToLowerInvariant();
+            e.Fill = (Json.Str(d, "fill") ?? (t == "line" || t == "arrow" || t == "text" || t == "mark" || t == "obj" ? "none" : "soft")).ToLowerInvariant();
+            if (t == "obj") e.Color = (Json.Str(d, "color") ?? "ink").Trim().ToLowerInvariant();
             e.Align = (Json.Str(d, "align") ?? "center").ToLowerInvariant();
             e.X = F(d, "x", 500); e.Y = F(d, "y", 340);
             e.W = F(d, "w", 160); e.H = F(d, "h", 90);
@@ -272,6 +289,7 @@ namespace Bestie
                 object item = s.Items[s.Scheduled++];
                 double at = s.LastItemAt < 0 ? now + 0.15 : Math.Max(now, s.LastItemAt + Stagger(s));
                 s.LastItemAt = at;
+                layoutDirty = true;
                 var e = item as VisualElement;
                 if (e != null) { Settle(e); e.Appear = at; e.AppearDur = DrawTime(e); continue; }
                 var m = (VisualMotion)item;
@@ -284,7 +302,8 @@ namespace Bestie
         /// <summary>Things that can be slid out of each other's way (shapes standing on their own, words, tables).</summary>
         static bool Movable(VisualElement e)
         {
-            return e.Parent == null && !e.OnScreen && e.Kind != "arrow" && e.Kind != "line";
+            // words aren't here: the layout places every text and label after the shapes (VisualLayout.cs)
+            return e.Parent == null && !e.OnScreen && e.Kind != "arrow" && e.Kind != "line" && e.Kind != "text";
         }
 
         static float Overlap(RectangleF a, RectangleF b)
@@ -296,43 +315,59 @@ namespace Bestie
         /// <summary>A new shape that lands on top of one already showing (not a part sitting on its whole, which is on
         /// purpose) slides to the nearest free spot on the board before it's drawn, its parts with it. Claude's layouts
         /// overlap now and then (Haiku more often); this keeps the board readable without asking it again.</summary>
+        /// <summary>Every object owns its space: a new one (an "obj" box, or a shape standing on its own) that lands on one
+        /// already there slides to the nearest free spot, its parts with it, keeping a gutter for labels; if there's no
+        /// free spot at full size it shrinks a little (an obj and its parts) and tries again. A part on its whole is
+        /// meant to sit there and stays.</summary>
         void Settle(VisualElement e)
         {
             if (!Movable(e)) return;
-            RectangleF mine = Bounds(e);
+            RectangleF mine = Extent(e);
             if (mine.Width <= 0 || mine.Height <= 0) return;
+            const float gutter = 18;   // room between objects for the labels and pointer lines
             var others = new List<RectangleF>();
             foreach (VisualElement o in Elements)
             {
                 if (o == e || o.Appear < 0 || o.HideStart >= 0 || !Movable(o)) continue;
-                RectangleF ob = Bounds(o);
-                ob.Offset(o.OffX, o.OffY);
+                RectangleF ob = Extent(o);
                 // a part on its whole, or a whole drawn round its parts: meant to sit together
                 PointF mc = new PointF(mine.X + mine.Width / 2, mine.Y + mine.Height / 2), oc = new PointF(ob.X + ob.Width / 2, ob.Y + ob.Height / 2);
-                if (ob.Contains(mc) && ob.Width * ob.Height > mine.Width * mine.Height * 1.6f) continue;
-                if (mine.Contains(oc) && mine.Width * mine.Height > ob.Width * ob.Height * 1.6f) continue;
-                others.Add(RectangleF.Inflate(ob, 8, 8));
+                if (o.Kind != "obj" && e.Kind != "obj")
+                {
+                    if (ob.Contains(mc) && ob.Width * ob.Height > mine.Width * mine.Height * 1.6f) continue;
+                    if (mine.Contains(oc) && mine.Width * mine.Height > ob.Width * ob.Height * 1.6f) continue;
+                }
+                others.Add(RectangleF.Inflate(ob, gutter, gutter));
             }
-            Func<float, float, bool> clear = (dx, dy) =>
+            if (others.Count == 0) return;
+            float scale0 = e.Scale;
+            float[] scales = e.Kind == "obj" ? new[] { 1f, 0.86f, 0.74f, 0.62f } : new[] { 1f };
+            foreach (float sc in scales)
             {
-                RectangleF m = mine; m.Offset(dx, dy);
-                foreach (RectangleF r in others) if (Overlap(m, r) > Math.Min(m.Width * m.Height, r.Width * r.Height) * 0.12f) return false;
-                return true;
-            };
-            if (clear(0, 0)) return;   // only a real overlap moves anything
-            // a new spot must stay on the board (where it is now may already poke out; that's Claude's call)
-            Func<float, float, bool> onBoard = (dx, dy) =>
-            {
-                RectangleF m = mine; m.Offset(dx, dy);
-                return m.Left >= Math.Min(25, mine.Left) && m.Right <= Math.Max(BoardW - 25, mine.Right) && m.Top >= Math.Min(75, mine.Top) && m.Bottom <= Math.Max(590, mine.Bottom);
-            };
-            // nearest free spot: down first (reading order), then sideways, then up, a little further each ring
-            for (int ring = 1; ring <= 16; ring++)
-            {
-                float s = ring * 22;
-                float[][] tries = { new[] { 0f, s }, new[] { s, 0f }, new[] { -s, 0f }, new[] { 0f, -s }, new[] { s, s }, new[] { -s, s }, new[] { s, -s }, new[] { -s, -s } };
-                foreach (float[] t in tries)
-                    if (onBoard(t[0], t[1]) && clear(t[0], t[1])) { e.OffX += t[0]; e.OffY += t[1]; return; }
+                // the extent at this size (it shrinks about its own centre, as PlaceAt draws it)
+                PointF c0 = RestPoint(e, BaseCenter(e), 0);
+                var m0 = new RectangleF(c0.X + (mine.X - c0.X) * sc, c0.Y + (mine.Y - c0.Y) * sc, mine.Width * sc, mine.Height * sc);
+                Func<float, float, bool> clear = (dx, dy) =>
+                {
+                    RectangleF m = m0; m.Offset(dx, dy);
+                    foreach (RectangleF r in others) if (Overlap(m, r) > 0.5f) return false;
+                    return true;
+                };
+                // a new spot must stay on the board (where it is now may already poke out; that's Claude's call)
+                Func<float, float, bool> onBoard = (dx, dy) =>
+                {
+                    RectangleF m = m0; m.Offset(dx, dy);
+                    return m.Left >= Math.Min(Area.Left, m0.Left) && m.Right <= Math.Max(Area.Right, m0.Right) && m.Top >= Math.Min(Area.Top, m0.Top) && m.Bottom <= Math.Max(Area.Bottom, m0.Bottom);
+                };
+                if (clear(0, 0)) { if (sc != 1) e.Scale = scale0 * sc; return; }
+                // nearest free spot: sideways first (objects sit in a row), then down, then up, a little further each ring
+                for (int ring = 1; ring <= 22; ring++)
+                {
+                    float s = ring * 18;
+                    float[][] tries = { new[] { s, 0f }, new[] { -s, 0f }, new[] { 0f, s }, new[] { 0f, -s }, new[] { s, s }, new[] { -s, s }, new[] { s, -s }, new[] { -s, -s } };
+                    foreach (float[] t in tries)
+                        if (onBoard(t[0], t[1]) && clear(t[0], t[1])) { e.OffX += t[0]; e.OffY += t[1]; if (sc != 1) e.Scale = scale0 * sc; return; }
+                }
             }
         }
 
@@ -456,7 +491,7 @@ namespace Bestie
             if (!marks.IsEmpty)
             {
                 // the biggest board that fits beside, above or below what the marks point at
-                float aspect = BoardH / BoardW;
+                float aspect = H / BoardW;
                 var room = new Dictionary<string, RectangleF>
                 {
                     { "left", RectangleF.FromLTRB(wk.X + margin, wk.Y + margin, marks.Left - margin, wk.Bottom - margin) },
@@ -484,8 +519,8 @@ namespace Bestie
                 // nowhere roomy: full size on the side it covers least (the marks still draw on top)
                 side = marks.Left - wk.X >= wk.Right - marks.Right ? "left" : "right";
             }
-            float h = w * BoardH / BoardW;
-            if (h > wk.Height - 60) { h = wk.Height - 60; w = h * BoardW / BoardH; }
+            float h = w * H / BoardW;
+            if (h > wk.Height - 60) { h = wk.Height - 60; w = h * BoardW / H; }
             float x = side == "left" ? wk.X + margin : side == "right" ? wk.Right - w - margin : wk.X + (wk.Width - w) / 2;
             float y = wk.Y + Math.Max(24, (wk.Height - h) * 0.42f);
             return new RectangleF(x, y, w, h);
@@ -518,6 +553,11 @@ namespace Bestie
                 PointF pv = float.IsNaN(e.PivotX) ? BaseCenter(e) : new PointF(e.PivotX, e.PivotY);
                 p = Rotate(p, pv, turn * Math.PI / 180);
             }
+            if (e.Scale != 1)
+            {
+                PointF sc = BaseCenter(e);
+                p = new PointF(sc.X + (p.X - sc.X) * e.Scale, sc.Y + (p.Y - sc.Y) * e.Scale);
+            }
             p = new PointF(p.X + o.X, p.Y + o.Y);
             if (e.SpinStart >= 0 && now > e.SpinStart)
             {
@@ -548,7 +588,7 @@ namespace Bestie
             switch (e.Kind)
             {
                 case "box3d": return new PointF(e.X + e.W / 2, e.Y + e.H / 2);
-                case "box": case "grid": case "mark": case "cylinder":
+                case "box": case "grid": case "mark": case "cylinder": case "obj":
                     {
                         float w = e.Kind == "grid" ? e.Cols * e.Cell : e.W, h = e.Kind == "grid" ? e.Rows * e.Cell : e.H;
                         return new PointF(e.X + w / 2, e.Y + h / 2);
@@ -609,7 +649,7 @@ namespace Bestie
         {
             switch (e.Kind)
             {
-                case "box": case "mark": case "cylinder": return new RectangleF(e.X, e.Y, e.W, e.H);
+                case "box": case "mark": case "cylinder": case "obj": return new RectangleF(e.X, e.Y, e.W, e.H);
                 case "box3d": { PointF v = DepthVector(e); return RectangleF.FromLTRB(e.X, e.Y + v.Y, e.X + e.W + v.X, e.Y + e.H); }
                 case "grid": return new RectangleF(e.X, e.Y, e.Cols * e.Cell, e.Rows * e.Cell);
                 case "circle": return new RectangleF(e.X - e.R, e.Y - e.R, 2 * e.R, 2 * e.R);
@@ -948,18 +988,23 @@ namespace Bestie
                     g.DrawString(Current < 0 ? "drawing it…" : "", FontFor(19 * k, false), br, Px(new PointF(500, 372)), sf);
             }
 
-            // shapes first, then every word on top, so no line ever runs through a label
+            // every label and text gets its own free spot before anything is drawn (VisualLayout.cs)
+            if (layoutDirty || Math.Abs(layoutK - k) > layoutK * 0.04f) Relayout(g, now);
+
+            // shapes first, then the quiz's boxes, then every word on top, so no line ever runs through a label
             labelsLater = new List<Action>();
             foreach (VisualElement e in Elements)
                 if (!e.OnScreen && !(e.Kind == "arrow" && (e.From is ScreenPoint || e.To is ScreenPoint || IsMark(e.From) || IsMark(e.To))))
                     DrawElement(g, e, now, vis, false);
             List<Action> words = labelsLater;
             labelsLater = null;
+            if (InQuiz) DrawTargets(g, now, vis);
             foreach (Action a in words) a();
 
-            // caption: what's being said right now
+            // caption: what's being said right now (during the check: the question, its answers and the way out)
             string say = Current >= 0 && Current < Steps.Count ? Steps[Current].Say : "";
-            if (say.Length > 0)
+            if (InQuiz) DrawQuizBand(g, now, vis);
+            else if (say.Length > 0)
             {
                 double ca = EaseOut((now - Steps[Current].Start) / 0.4) * vis;
                 using (var pen = new Pen(A(PaperEdge, vis), 1.2f * k)) g.DrawLine(pen, Px(new PointF(36, 598)), Px(new PointF(BoardW - 36, 598)));
@@ -1028,6 +1073,14 @@ namespace Bestie
             if (e.HideStart >= 0 && now >= e.HideStart) fade *= 1 - Clamp01((now - e.HideStart) / 0.45);
             if (fade <= 0.002) return;
             Color col = ColorOf(e.Color);
+            if (e.Kind == "obj")
+            {
+                // an object's box isn't drawn as a shape: its corner marks and name tag go with the words
+                double oa = Clamp01(p / 0.6) * fade;
+                if (labelsLater != null) labelsLater.Add(delegate { DrawObjTag(g, e, now, oa, col); });
+                else DrawObjTag(g, e, now, oa, col);
+                return;
+            }
 
             // pulse: a quick swell and a halo
             float pulse = 0;
@@ -1105,9 +1158,10 @@ namespace Bestie
 
             if (!string.IsNullOrEmpty(e.Label) && p > 0.5)
             {
-                double la = Clamp01((p - 0.5) / 0.4) * fade;
-                if (labelsLater != null) labelsLater.Add(delegate { DrawLabel(g, e, px, col, closed, la); });
-                else DrawLabel(g, e, px, col, closed, la);
+                double la = Clamp01((p - 0.5) / 0.4) * fade * LabelAlpha(e, now);
+                List<PointF> shape = outline;
+                if (labelsLater != null) labelsLater.Add(delegate { DrawLabel(g, e, shape, now, col, la); });
+                else DrawLabel(g, e, shape, now, col, la);
             }
         }
 
@@ -1248,62 +1302,53 @@ namespace Bestie
             using (var br = new SolidBrush(A(col, alpha))) g.FillPolygon(br, pts);
         }
 
-        void DrawLabel(Graphics g, VisualElement e, List<PointF> px, Color col, bool closed, double alpha)
+        /// <summary>A label where the layout put it (VisualLayout.cs): inside its shape, or beside it on a scrap of paper
+        /// with a thin pointer line to the part, following the shape when it moves.</summary>
+        void DrawLabel(Graphics g, VisualElement e, List<PointF> outline, double now, Color col, double alpha)
         {
-            float minX = px.Min(p => p.X), maxX = px.Max(p => p.X), minY = px.Min(p => p.Y), maxY = px.Max(p => p.Y);
+            if (e.Spot.IsEmpty || alpha <= 0.01) return;
+            PointF d = Displacement(e, now, outline);
+            RectangleF r = SpotNow(e, now);
+            r.Offset(d);
+            RectangleF pr = new RectangleF(Px(r.Location), new SizeF(r.Width * k, r.Height * k));
             Font f = FontFor(e.Size * k, true);
-            SizeF sz = g.MeasureString(e.Label, f);
-            string at = e.LabelAt;
-            if (closed && at.Length == 0) at = (maxX - minX) > sz.Width + 10 * k && (maxY - minY) > sz.Height + 4 * k ? "inside" : "below";
-            if (!closed && at.Length == 0) at = "mid";
-            // a whole with parts drawn inside it: its name goes in its top corner, out of their way
-            if (at == "inside" && HoldsOthers(e)) at = "corner";
-            PointF c;
-            if (at == "corner") c = new PointF(minX + sz.Width / 2 + 12 * k, minY + sz.Height / 2 + 8 * k);
-            else if (at == "inside") c = new PointF((minX + maxX) / 2, (minY + maxY) / 2);
-            else if (at == "above") c = new PointF((minX + maxX) / 2, minY - sz.Height / 2 - 4 * k);
-            else if (at == "below") c = new PointF((minX + maxX) / 2, maxY + sz.Height / 2 + 4 * k);
-            else if (at == "left") c = new PointF(minX - sz.Width / 2 - 8 * k, (minY + maxY) / 2);
-            else if (at == "right") c = new PointF(maxX + sz.Width / 2 + 8 * k, (minY + maxY) / 2);
-            else c = px[px.Count / 2];
             Color text = Ink;
-            if ((at == "inside" || at == "corner") && e.Fill == "solid") text = Light(col) ? Ink : Color.White;
-            var rect = new RectangleF(c.X - sz.Width / 2, c.Y - sz.Height / 2, sz.Width, sz.Height);
-            if (at != "inside" && at != "corner")
+            if (e.SpotInside)
             {
-                // on a line: a scrap of paper behind the words so the line doesn't run through them
-                RectangleF back = RectangleF.Inflate(rect, 5 * k, 1 * k);
-                using (GraphicsPath bp = RoundedPath(back, 6 * k))
-                using (var br = new SolidBrush(A(Paper, alpha * 0.94))) g.FillPath(br, bp);
-                text = Light(col) ? Ink : Mix(col, Ink, 0.35);   // a white or yellow thing's name still reads on paper
+                if (e.Fill == "solid") text = Light(col) ? Ink : Color.White;
+                else
+                {
+                    // inside a tinted or empty shape: a patch of its own tint, so a line drawn across it passes under the words
+                    using (GraphicsPath bp = RoundedPath(RectangleF.Inflate(pr, -2 * k, -1 * k), 5 * k))
+                    using (var br = new SolidBrush(A(e.Fill == "none" ? Paper : Mix(Paper, col, 0.2), alpha * 0.92))) g.FillPath(br, bp);
+                }
             }
-            else if (e.Fill != "solid")
+            else
             {
-                // inside a tinted or empty shape: a patch of its own tint, so a line drawn across it passes under the words
-                RectangleF back = RectangleF.Inflate(rect, 4 * k, 0);
-                using (GraphicsPath bp = RoundedPath(back, 5 * k))
-                using (var br = new SolidBrush(A(e.Fill == "none" ? Paper : Mix(Paper, col, 0.2), alpha * 0.92))) g.FillPath(br, bp);
+                text = Light(col) ? Ink : Mix(col, Ink, 0.35);   // a white or yellow thing's name still reads on paper
+                if (e.SpotLeader) DrawLeader(g, pr, Px(new PointF(e.SpotAnchor.X + d.X, e.SpotAnchor.Y + d.Y)), col, alpha);
+                using (GraphicsPath bp = RoundedPath(RectangleF.Inflate(pr, -1 * k, -1 * k), 6 * k))
+                using (var br = new SolidBrush(A(Paper, alpha * 0.95))) g.FillPath(br, bp);
             }
             using (var br = new SolidBrush(A(text, alpha)))
             using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                g.DrawString(e.Label, f, br, new RectangleF(rect.X - 2, rect.Y, rect.Width + 4, rect.Height), sf);
+                g.DrawString(e.Label, f, br, new RectangleF(pr.X - 2, pr.Y, pr.Width + 4, pr.Height), sf);
         }
 
         void DrawText(Graphics g, VisualElement e, double now, double p, double fade, Color col)
         {
-            PointF placed = PlaceAt(e, new PointF(e.X, e.Y), now, 0);
-            PointF at = Px(new PointF(placed.X, placed.Y + (float)((1 - EaseOut(p)) * 8)));
-            Font f = FontFor(e.Size * k, e.Size >= 24);
-            var sf = new StringFormat { LineAlignment = StringAlignment.Center };
-            float maxW = 520 * k;
-            SizeF sz = g.MeasureString(e.Text, f, (int)maxW);
-            RectangleF r;
-            if (e.Align == "left") { sf.Alignment = StringAlignment.Near; r = new RectangleF(at.X, at.Y - sz.Height / 2, sz.Width + 4, sz.Height); }
-            else if (e.Align == "right") { sf.Alignment = StringAlignment.Far; r = new RectangleF(at.X - sz.Width - 4, at.Y - sz.Height / 2, sz.Width + 4, sz.Height); }
-            else { sf.Alignment = StringAlignment.Center; r = new RectangleF(at.X - sz.Width / 2 - 2, at.Y - sz.Height / 2, sz.Width + 4, sz.Height); }
-            Color c = col == Palette["ink"] ? Ink : Mix(col, Ink, 0.15);
-            using (var br = new SolidBrush(A(c, EaseOut(p) * fade))) g.DrawString(e.Text, f, br, r, sf);
-            sf.Dispose();
+            if (e.Spot.IsEmpty) return;
+            PointF d = Displacement(e, now, null);
+            RectangleF r = SpotNow(e, now);
+            r.Offset(d.X, d.Y + (float)((1 - EaseOut(p)) * 8));
+            RectangleF pr = new RectangleF(Px(r.Location), new SizeF(r.Width * k, r.Height * k));
+            Font f = FontFor(e.Size * e.TextScale * k, e.Size >= 24);
+            using (var sf = new StringFormat { LineAlignment = StringAlignment.Center })
+            {
+                sf.Alignment = e.Align == "left" ? StringAlignment.Near : e.Align == "right" ? StringAlignment.Far : StringAlignment.Center;
+                Color c = col == Palette["ink"] ? Ink : Mix(col, Ink, 0.15);
+                using (var br = new SolidBrush(A(c, EaseOut(p) * fade * LabelAlpha(e, now)))) g.DrawString(e.Text, f, br, pr, sf);
+            }
         }
 
         void DrawGrid(Graphics g, VisualElement e, double now, double p, double fade, Color col)
@@ -1337,8 +1382,9 @@ namespace Bestie
             }
             if (!string.IsNullOrEmpty(e.Label) && p > 0.4)
             {
-                using (var br = new SolidBrush(A(Mix(col, Ink, 0.35), Clamp01((p - 0.4) / 0.4) * fade)))
-                    g.DrawString(e.Label, FontFor(e.Size * k, true), br, Px(new PointF(e.X + o.X, e.Y + o.Y - e.Size * 1.5f)));
+                double la = Clamp01((p - 0.4) / 0.4) * fade * LabelAlpha(e, now);
+                if (labelsLater != null) labelsLater.Add(delegate { DrawLabel(g, e, null, now, col, la); });
+                else DrawLabel(g, e, null, now, col, la);
             }
         }
 
@@ -1410,6 +1456,8 @@ namespace Bestie
                 }
                 sb.Append(string.Join(", ", names.ToArray())).Append('\n');
             }
+            foreach (VisualCheck c in Checks)
+                sb.Append("check: \"").Append(c.Q).Append("\" ").Append(!c.Done ? "(not answered)" : c.FirstTry ? "(got it first try)" : "(missed it)").Append('\n');
             return sb.ToString();
         }
     }

@@ -54,9 +54,11 @@ namespace Bestie
 
             // developer tools
             if (args.Length >= 2 && args[0] == "--sheet") { Tools.Sheet(args[1]); return 0; }
+            if (args.Length >= 2 && args[0] == "--movesheet") { Tools.MoveSheet(args[1]); return 0; }
             if (args.Length >= 2 && args[0] == "--shopsheet") { Tools.ShopSheet(args[1]); return 0; }
             if (args.Length >= 2 && args[0] == "--shopwindow") { Tools.ShopWindow(args[1]); return 0; }
             if (args.Length >= 2 && args[0] == "--radiotest") { LockedInFM.RenderTest(args[1]); return 0; }
+            if (args.Length >= 3 && args[0] == "--visualpng") { VisualTest.Render(args[1], args[2], args.Length >= 4 ? args[3] : "explain"); return 0; }
             if (args.Length >= 3 && args[0] == "--simulate") { Tools.Simulate(double.Parse(args[1]), args[2]); return 0; }
             if (args.Length >= 2 && args[0] == "--icon") { Tools.WriteIcon(args[1]); return 0; }
             if (args.Length >= 2 && args[0] == "--diary") { Tools.DiaryImage(args[1]); return 0; }
@@ -68,6 +70,27 @@ namespace Bestie
                 bool ok = IcsCalendar.Connect(args[1], out msg);
                 if (args.Length >= 3) File.WriteAllText(args[2], (ok ? "ok: " : "failed: ") + msg);
                 return ok ? 0 : 1;
+            }
+            if (args.Length >= 3 && args[0] == "--computertest")
+            {
+                // Bestie.exe --computertest "<task>" <result.txt>: the computer agent on its own (small budget, Esc stops it,
+                // no yes/no prompts: a "keep going?" counts as no). Billed to the ledger like any other run.
+                var agent = new ComputerAgent(AssistantSettings.Load(), q => 0, null);
+                agent.Small = true;
+                agent.Screen = ComputerAgent.PickScreen();
+                string report = null;
+                using (new EscWatcher(agent.Stop))   // a low-level hook: this thread has to keep pumping
+                {
+                    var worker = new Thread(delegate()
+                    {
+                        try { report = agent.Run(args[1]); }
+                        catch (Exception ex) { report = "failed: " + ex.Message; }
+                    }) { IsBackground = true };
+                    worker.Start();
+                    while (worker.IsAlive) { Application.DoEvents(); Thread.Sleep(15); }
+                }
+                File.WriteAllText(args[2], report ?? "");
+                return 0;
             }
             if (args.Length >= 2 && args[0] == "--sessions")
             {
@@ -290,6 +313,38 @@ namespace Bestie
                 SizeF ts;
                 var size = Renderer.MeasureBubble(g, "the Tab Shelf smells like tabs.", 1.4f, out ts);
                 Renderer.DrawBubble(g, "the Tab Shelf smells like tabs.", false, 5 * cell + 10, 2 * cell + 10, size.Width, size.Height - 12 * 1.4f, 5 * cell + 60, false, 1.4f, 255);
+                bmp.Save(path, ImageFormat.Png);
+            }
+        }
+
+        /// <summary>Bestie.exe --movesheet out.png: the counted moves at the top and bottom of a rep, facing both ways, on a floor line.</summary>
+        public static void MoveSheet(string path)
+        {
+            Clock.T = 1.3;
+            var brain = Brain.Hatch();
+            brain.Looks.Pattern = 1; brain.Looks.Topper = 0; brain.Looks.Eyes = 0;
+            var c = new Creature(brain, 0) { S = 2 };
+            var poses = new[] { new object[] { "pushup top", Pose.Pushup, 0.0 }, new object[] { "pushup bottom", Pose.Pushup, 1.0 },
+                new object[] { "squat top", Pose.Squat, 0.0 }, new object[] { "squat bottom", Pose.Squat, 1.0 },
+                new object[] { "jack in", Pose.Jack, 0.0 }, new object[] { "jack out", Pose.Jack, 1.0 }, new object[] { "bow", Pose.Bow, 0.0 } };
+            int cell = 150, cols = poses.Length;
+            using (var bmp = new Bitmap(cell * cols, cell * 2))
+            using (var g = Graphics.FromImage(bmp))
+            using (var font = new Font("Segoe UI", 10))
+            using (var floor = new Pen(Color.FromArgb(150, 160, 175), 1))
+            {
+                g.Clear(Color.FromArgb(238, 240, 245));
+                for (int row = 0; row < 2; row++)
+                    for (int i = 0; i < poses.Length; i++)
+                    {
+                        float x = i * cell, y = row * cell;
+                        c.Pose = (Pose)poses[i][1]; c.Face = Face.Normal; c.Facing = row == 0 ? 1 : -1;
+                        c.Rot = 0; c.Squash = 0; c.LookX = 0.6; c.LookY = 0.2;
+                        c.RepLen = 0.9; c.RepAt = (double)poses[i][2] > 0 ? Clock.T - c.RepLen * 0.5 : -1;
+                        g.DrawLine(floor, x + 10, y + cell - 25, x + cell - 10, y + cell - 25);
+                        Renderer.DrawCreature(g, c, x + cell / 2, y + cell - 25);
+                        g.DrawString((string)poses[i][0], font, Brushes.DimGray, x + 6, y + 4);
+                    }
                 bmp.Save(path, ImageFormat.Png);
             }
         }

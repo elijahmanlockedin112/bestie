@@ -400,11 +400,11 @@ namespace Bestie
                 c.Say(on ? "deal. youtube comes up, i come for you." : "fine. i'll stop yelling about youtube.", false, 0);
             });
             youtubeBreakItem = Add("youtube break (30 min)", null, ToggleYouTubeBreak);
-            switchWarnItem = Add("warn me when i'm tab-hopping", null, () =>
+            switchWarnItem = Add("warn me when i'm hopping between things", null, () =>
             {
                 bool on = !SwitchCount.WarnEnabled;
                 SwitchCount.SetWarn(on);
-                c.Say(on ? "ok. " + SwitchCount.WarnCount + " switches in " + SwitchCount.WarnWindowMinutes + " minutes and i'll say something." : "fine. hop all you want.", false, 0);
+                c.Say(on ? "ok. " + SwitchCount.WarnCount + " jumps between different things (coding to youtube, that kind) in " + SwitchCount.WarnWindowMinutes + " minutes and i'll say something." : "fine. hop all you want.", false, 0);
             });
             Add("come here", null, () => c.Summon(Control.MousePosition.X));
             napItem = Add("take a nap", null, () => { if (c.Pose == Pose.Lie) c.AbortActivity(); else c.DoTrick("nap"); });
@@ -1172,7 +1172,7 @@ namespace Bestie
 
         double nextSwitchCheck;
 
-        /// <summary>Too many tab/window switches in a few minutes: say so (once, then a cooldown). See SwitchCount.</summary>
+        /// <summary>Too many realm switches in a few minutes: say so (once, then a cooldown). See SwitchCount.</summary>
         void SwitchTick()
         {
             if (Clock.T < nextSwitchCheck) return;
@@ -1267,6 +1267,7 @@ namespace Bestie
             else if (mood == "idle") ducker.Restore();
         }
         public bool DoTrick(string trick) { return c.DoTrick(trick); }
+        public bool DoMove(string move, int count) { return c.DoMove(move, count); }
         public string[] TrickNames { get { return Creature.Acts; } }
         public Point CreatureScreenPoint { get { return new Point((int)c.X, (int)c.Y); } }
 

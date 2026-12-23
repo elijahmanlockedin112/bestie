@@ -370,7 +370,7 @@ namespace Bestie
 
         static void Send(Stream s, int code, string type, byte[] body, string extraHeaders)
         {
-            string reason = code == 200 ? "OK" : code == 204 ? "No Content" : code == 400 ? "Bad Request" : code == 401 ? "Unauthorized" : code == 404 ? "Not Found" : code == 413 ? "Too Large" : "Error";
+            string reason = code == 200 ? "OK" : code == 204 ? "No Content" : code == 400 ? "Bad Request" : code == 401 ? "Unauthorized" : code == 404 ? "Not Found" : code == 413 ? "Too Large" : code == 502 ? "Bad Gateway" : "Error";
             var h = new StringBuilder();
             h.Append("HTTP/1.1 ").Append(code).Append(' ').Append(reason).Append("\r\n");
             h.Append("Content-Type: ").Append(type).Append("\r\n");
@@ -441,6 +441,7 @@ namespace Bestie
                 case "POST /api/control": Control(r, s); return;
                 case "GET /api/control": SendJson(s, ControlState(null)); return;
                 case "GET /api/lockin": SendJson(s, LockInStatus()); return;
+                case "GET /api/calendar": CalendarApi(r, s); return;
                 case "POST /api/upload": Upload(r, s); return;
                 case "GET /api/file": case "HEAD /api/file": SendOffered(r, s); return;
                 case "GET /api/files": Files(r, s); return;
@@ -458,6 +459,62 @@ namespace Bestie
                     return;
             }
             SendError(s, 404, "unknown");
+        }
+
+        // ================================================================== the calendar, for other apps
+
+        /// <summary>GET /api/calendar?days=N (1..7, default 2): events from today 00:00 through the end of day today+N-1, local
+        /// time, from the same source the phone's brain page uses (google, else the ical links, else none). A calendar that
+        /// couldn't be read is a 502, never an empty list. Titles are untrusted text, passed through as JSON strings.</summary>
+        void CalendarApi(Request r, Stream s)
+        {
+            int days = 2;
+            string rawDays = r.Q("days");
+            if (!string.IsNullOrWhiteSpace(rawDays) && !int.TryParse(rawDays.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out days))
+            { SendError(s, 400, "days must be a whole number from 1 to 7"); return; }
+            days = Math.Max(1, Math.Min(7, days));
+            DateTime from = DateTime.Today, to = from.AddDays(days);
+            string source = "none", warning = null;
+            List<CalEvent> evs = new List<CalEvent>();
+            try
+            {
+                AssistantCalendar g = assistant != null ? assistant.Calendar : null;
+                if (g != null && g.IsConnected)
+                {
+                    source = "google";
+                    evs = g.ListEvents("primary", from, to, null, 60, 15000);
+                }
+                else if (IcsCalendar.Configured)
+                {
+                    source = "ical";
+                    evs = IcsCalendar.Events(from, to);
+                    // a feed that can't be fetched is skipped quietly in there: nothing at all is an error, part of it is a warning
+                    string problem = IcsCalendar.LastError;
+                    if (problem != null && evs.Count == 0) throw new Exception(problem);
+                    warning = problem;
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugLog.Write("phone: calendar api: " + ex.Message);
+                SendError(s, 502, "couldn't read the calendar: " + ex.Message);
+                return;
+            }
+            var rows = new List<object>();
+            // all-day first within a day, then by start time
+            foreach (CalEvent e in evs.OrderBy(x => x.Start.Date).ThenBy(x => x.AllDay ? 0 : 1).ThenBy(x => x.Start).ThenBy(x => x.Title ?? "", StringComparer.Ordinal))
+                rows.Add(new Dictionary<string, object>
+                {
+                    { "title", e.Title ?? "" }, { "start", e.Start.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture) },
+                    { "end", e.End.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture) }, { "allDay", e.AllDay },
+                    { "calendar", e.CalendarId ?? "" }, { "location", e.Location ?? "" },
+                });
+            var d = new Dictionary<string, object>
+            {
+                { "source", source }, { "from", from.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) }, { "days", days }, { "events", rows },
+            };
+            if (warning != null) d["warning"] = "part of the calendar couldn't be read: " + warning;
+            SendJson(s, d);
         }
 
         // ================================================================== the app itself
@@ -688,6 +745,7 @@ namespace Bestie
                 if (one && i != only) continue;
                 try
                 {
+                    using (ScreenGrab.Allow("phone remote"))
                     using (Bitmap bmp = ScreenGrab.Capture(mons[i]))
                         images.Add(new Dictionary<string, object> { { "index", i }, { "src", ScreenGrab.ToJpegDataUrl(bmp, one ? 1400 : 1600, one ? 62 : 72) }, { "w", mons[i].Width }, { "h", mons[i].Height } });
                 }
@@ -707,7 +765,8 @@ namespace Bestie
             if (!int.TryParse(r.Q("w"), out width)) width = 1100;
             width = Math.Max(480, Math.Min(1600, width));
             byte[] jpg;
-            using (Bitmap bmp = ScreenGrab.Capture(mons[i])) jpg = ScreenGrab.ToJpegBytes(bmp, width, 55);
+            using (ScreenGrab.Allow("phone remote"))
+            using (Bitmap bmp = ScreenGrab.Capture(mons[i])) jpg =ScreenGrab.ToJpegBytes(bmp, width, 55);
             Send(s, 200, "image/jpeg", jpg, "X-Screen-Count: " + mons.Length + "\r\nX-Screen-Index: " + i + "\r\n");
         }
 
@@ -762,7 +821,7 @@ namespace Bestie
             catch (Exception ex) { SendError(s, 500, ex.Message); return; }
             Thread.Sleep(what == "type" ? 250 : 450);   // let the screen react before the fresh look
             var shot = new Dictionary<string, object> { { "index", i }, { "w", mons[i].Width }, { "h", mons[i].Height } };
-            try { using (Bitmap bmp = ScreenGrab.Capture(mons[i])) shot["src"] = ScreenGrab.ToJpegDataUrl(bmp, 1400, 62); } catch { }
+            try { using (ScreenGrab.Allow("phone remote")) using (Bitmap bmp = ScreenGrab.Capture(mons[i])) shot["src"] = ScreenGrab.ToJpegDataUrl(bmp, 1400, 62); } catch { }
             SendJson(s, new Dictionary<string, object> { { "screens", new object[] { shot } }, { "count", mons.Length }, { "at", When.Clock(DateTime.Now) } });
         }
 
@@ -892,6 +951,7 @@ namespace Bestie
                     {
                         Uri u;
                         if (!Uri.TryCreate(value.Trim(), UriKind.Absolute, out u) || (u.Scheme != "http" && u.Scheme != "https")) { message = "that isn't a web link"; break; }
+                        if (YouTubeBan.IsBanned(u.Host) && !YouTubeBan.PassUntil.HasValue) { message = "youtube is shut. ask bestie for a pass: say what it's for"; break; }
                         Process.Start(new ProcessStartInfo(u.AbsoluteUri) { UseShellExecute = true });
                         message = "opened on your pc";
                         break;

@@ -121,8 +121,29 @@ namespace Bestie
             return Screen.PrimaryScreen.Bounds;
         }
 
+        // The owner's rule (Dec 17): Bestie never looks at the screen on its own. A capture only happens inside an
+        // Allow() scope: computer control (ComputerAgent, the phone's live remote) or a screenshot the user hands over
+        // with the camera button / hotkey. Per thread, so a background job can't ride along on a computer-control run.
+        [ThreadStatic] static int allowDepth;
+
+        sealed class AllowScope : IDisposable
+        {
+            bool done;
+            public void Dispose() { if (!done) { done = true; allowDepth--; } }
+        }
+
+        /// <summary>using (ScreenGrab.Allow("computer control")) { ...Capture... }</summary>
+        public static IDisposable Allow(string why) { allowDepth++; return new AllowScope(); }
+
+        public static bool Allowed { get { return allowDepth > 0; } }
+
         public static Bitmap Capture(Rectangle r)
         {
+            if (allowDepth <= 0)
+            {
+                DebugLog.Write("screen: capture refused (only during computer control)\n" + new StackTrace(1, false).ToString().Split('\n').FirstOrDefault());
+                throw new InvalidOperationException("screen capture is only allowed during computer control");
+            }
             var bmp = new Bitmap(Math.Max(1, r.Width), Math.Max(1, r.Height), PixelFormat.Format24bppRgb);
             using (Graphics g = Graphics.FromImage(bmp))
                 g.CopyFromScreen(r.Left, r.Top, 0, 0, r.Size, CopyPixelOperation.SourceCopy);

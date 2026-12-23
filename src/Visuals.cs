@@ -51,9 +51,8 @@ namespace Bestie
                     if (player == done) player = null;
                 };
                 player = p;
-                // the screenshot first (without the old board on it), then the board appears
+                // no screenshot (owner, Dec 17: Bestie only sees the screen during computer control); the board draws without one
                 Bitmap shot = null;
-                try { shot = ScreenGrab.Capture(scr.Bounds); } catch (Exception ex) { DebugLog.Write("visual: screenshot failed: " + ex.Message); }
                 p.Open();
                 var maker = new VisualMaker(p, s, request, heard, name, shot, scr.Bounds, mouse, followUp);
                 p.Maker = maker;
@@ -71,6 +70,14 @@ namespace Bestie
 
         /// <summary>UI thread: true while a visual is still being narrated.</summary>
         public bool Narrating { get { VisualPlayer p = player; return p != null && !p.Scene.Done; } }
+
+        /// <summary>UI thread: something they typed in the chat or said, while the board is checking their understanding.
+        /// True when the board took it as their answer (or a skip/next/close), so it doesn't go to the chat.</summary>
+        public bool TakeAnswer(string text)
+        {
+            VisualPlayer p = player;
+            return p != null && p.TakeWords(text);
+        }
     }
 
     /// <summary>One visual call: the request, the screenshot, Claude's streamed lines handed to the player as they come.</summary>
@@ -271,9 +278,14 @@ namespace Bestie
         bool closed, toldFinished;
         double doneAt = -1;
 
+        // the check after it (VisualQuiz.cs): when to start it, and listening for a spoken answer once the question is said
+        double quizAt = -1;
+        bool listenAfterSpeech;
+
         public VisualPlayer(AssistantModule module, AssistantSettings s, Screen screen, bool voice)
         {
             this.module = module; this.s = s; this.screen = screen; this.voice = voice;
+            Scene.VoiceOn = voice;
         }
 
         double Now { get { return clock.Elapsed.TotalSeconds; } }
@@ -323,7 +335,8 @@ namespace Bestie
             if (closed && window == null) return;
             double now = Now;
             if (!closed && Scene.Problem == null) Advance(now);
-            // a finished board stays up for 3 minutes (a problem for 6 seconds), then puts itself away
+            if (!closed && Scene.Problem == null) QuizTick(now);
+            // a finished board stays up for 3 minutes after the last thing they did (a problem for 6 seconds), then puts itself away
             if (!closed && doneAt >= 0 && now - doneAt > (Scene.Problem != null ? 6 : 180)) Close(false);
             if (Scene.Closing >= 0 && now - Scene.Closing > 0.32) { Dispose(); return; }
             if (window != null && (window.Dirty || Scene.Animating(now))) window.Render(now);
@@ -353,10 +366,156 @@ namespace Bestie
             {
                 Scene.Done = true;
                 doneAt = now;
-                Scene.Footer = "click to close";
                 window.Dirty = true;
-                if (!toldFinished) { toldFinished = true; if (voice) module.ListenAfterVisual(); }
+                if (!toldFinished)
+                {
+                    toldFinished = true;
+                    // a quick check on the drawing comes next (if it wrote one); otherwise listen for a follow-up
+                    if (Scene.Checks.Count > 0) quizAt = now + 1.0;
+                    else { Scene.Footer = "click to close"; if (voice) module.ListenAfterVisual(); }
+                }
             }
+        }
+
+        // ------------------------------------------------------------------ the check after it
+
+        bool Speaking { get { return speechGen >= 0 && module.SpeakerStillSaying(speechGen); } }
+
+        void QuizTick(double now)
+        {
+            if (quizAt >= 0 && now >= quizAt && !Speaking)
+            {
+                quizAt = -1;
+                if (Scene.StartQuiz()) Ask(0, now);
+                else { Scene.Footer = "click to close"; window.Dirty = true; if (voice) module.ListenAfterVisual(); }
+            }
+            if (!Scene.InQuiz) return;
+            // a spoken answer: listen once the question has been said
+            if (listenAfterSpeech && !Speaking && now >= stepSpeechUntil) { listenAfterSpeech = false; module.ListenAfterVisual(); }
+            // what's under the mouse (the boxes light up; the board only gets mouse messages over its own pixels)
+            if (window != null)
+            {
+                Point m = Control.MousePosition;
+                string hover = Scene.HitTest(window.ToBoard(new Point(m.X - screen.Bounds.X, m.Y - screen.Bounds.Y)));
+                if (hover != Scene.HoverKey)
+                {
+                    Scene.HoverKey = hover;
+                    window.Dirty = true;
+                    window.Cursor = hover != null ? Cursors.Hand : Cursors.Default;
+                }
+            }
+            if (now - Scene.PhaseAt < 0.5 || now - Scene.NudgeAt < 2.6) window.Dirty = true;
+        }
+
+        void Ask(int i, double now)
+        {
+            string q = Scene.StartCheck(i, now);
+            DebugLog.Write("visual: check " + (i + 1) + " of " + Scene.Checks.Count + " (" + Scene.CheckKind + ")");
+            Talk(q, now);
+            listenAfterSpeech = voice && Scene.CheckKind == "say";
+            doneAt = now;
+            window.Dirty = true;
+        }
+
+        /// <summary>Says a line now, cutting off whatever it was still saying (they clicked: the answer comes first).</summary>
+        void Talk(string text, double now)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            if (Speaking) module.StopSpeakingNow();
+            Say(text, now);
+        }
+
+        /// <summary>Does what a click or an answer in words asked for.</summary>
+        void Act(string key, double now)
+        {
+            if (key == null) return;
+            doneAt = now;
+            window.Dirty = true;
+            if (key == "btn:close") { DebugLog.Write("visual: check closed at " + (Scene.CheckNo + 1) + " (" + Scene.Phase + ")"); Close(false); return; }
+            if (key == "btn:type") { module.OpenChat(); return; }
+            if (key == "btn:skip") { Talk(Scene.Skip(now), now); return; }
+            if (key == "btn:next")
+            {
+                if (Scene.Phase != "right" && Scene.Phase != "reveal") return;
+                bool last = Scene.CheckNo + 1 >= Scene.Checks.Count;
+                string line = Scene.Next(now);
+                if (last)
+                {
+                    DebugLog.Write("visual: check done, " + Scene.FirstTries + " of " + Scene.Checks.Count + " first try");
+                    Talk(line, now);
+                    listenAfterSpeech = voice;   // a spoken question: listen for a follow-up once the score is said, as before
+                }
+                else { Talk(line, now); listenAfterSpeech = voice && Scene.CheckKind == "say"; }
+                return;
+            }
+            if (key.StartsWith("id:")) { string fb = Scene.PickTarget(key.Substring(3), now); Log(key, fb); Talk(fb, now); return; }
+            if (key.StartsWith("opt:"))
+            {
+                int i;
+                if (int.TryParse(key.Substring(4), out i)) { string fb = Scene.Choose(i, now); Log(key, fb); Talk(fb, now); }
+                return;
+            }
+            if (key == "say:right") { string fb = Scene.SaidResult(true, now); Log(key, fb); Talk(fb, now); return; }
+            if (key == "say:judge") { DebugLog.Write("visual: check " + (Scene.CheckNo + 1) + " answer needs the grader"); Judge(); }
+        }
+
+        void Log(string key, string feedback)
+        {
+            if (feedback != null) DebugLog.Write("visual: check " + (Scene.CheckNo + 1) + " answer " + key + " -> " + Scene.Phase);
+        }
+
+        /// <summary>UI thread: words typed in the chat or said while a check is up. True when they were for the board.</summary>
+        public bool TakeWords(string text)
+        {
+            if (closed || !Scene.InQuiz) return false;
+            string key = Scene.TakeWords(text);
+            if (key == null) return false;
+            Act(key, Now);
+            return true;
+        }
+
+        /// <summary>A typed or spoken answer the simple match didn't catch: one tiny call decides (ledgered as
+        /// "visual-check"). Any failure counts it as not quite, with the hint.</summary>
+        void Judge()
+        {
+            string prompt = Scene.JudgePrompt();
+            int checkNo = Scene.CheckNo;
+            window.Dirty = true;
+            var t = new Thread(delegate ()
+            {
+                bool right = false, failed = false;
+                try
+                {
+                    var body = new Dictionary<string, object>();
+                    body["model"] = string.IsNullOrEmpty(s.VisualModel) ? AssistantSettings.DefaultVisualModel : s.VisualModel;
+                    body["_feature"] = "visual-check";
+                    body["messages"] = new List<object>
+                    {
+                        new Dictionary<string, object> { { "role", "system" }, { "content", "You grade one short answer from a student who just watched an explainer. Be generous with wording and spelling, strict about meaning. Reply with only {\"right\":true} or {\"right\":false}." } },
+                        new Dictionary<string, object> { { "role", "user" }, { "content", prompt } },
+                    };
+                    body["max_completion_tokens"] = 40;
+                    Dictionary<string, object> resp = new OpenAIClient(s.BaseUrl, s.ApiKey).ChatCompletion(body, 20000);
+                    object[] choices = Json.Arr(resp, "choices");
+                    var choice = choices.Length > 0 ? choices[0] as Dictionary<string, object> : null;
+                    string text = Json.Str(Json.Obj(choice, "message"), "content") ?? "";
+                    right = text.Replace(" ", "").ToLowerInvariant().Contains("\"right\":true");
+                }
+                catch (Exception ex) { failed = true; DebugLog.Write("visual: check grader failed: " + ex.Message); }
+                Post(delegate
+                {
+                    if (closed || Scene.CheckNo != checkNo) return;
+                    double now = Now;
+                    // a failed call doesn't cost them a try
+                    Talk(failed ? Scene.GraderFailed(now) : Scene.SaidResult(right, now), now);
+                    if (voice && Scene.Phase == "wrong") listenAfterSpeech = true;
+                    doneAt = now;
+                    window.Dirty = true;
+                });
+            });
+            t.IsBackground = true;
+            t.Name = "bestie-visual-check";
+            t.Start();
         }
 
         void Say(string text, double now)
@@ -409,12 +568,32 @@ namespace Bestie
             float f = (float)Math.Min(1, dt * 9);
             boardShown = new RectangleF(boardShown.X + (target.X - boardShown.X) * f, boardShown.Y + (target.Y - boardShown.Y) * f,
                 boardShown.Width + (target.Width - boardShown.Width) * f, boardShown.Height + (target.Height - boardShown.Height) * f);
-            if (Math.Abs(target.X - boardShown.X) + Math.Abs(target.Width - boardShown.Width) > 0.5f) window.Dirty = true;
+            if (Math.Abs(target.X - boardShown.X) + Math.Abs(target.Y - boardShown.Y) + Math.Abs(target.Width - boardShown.Width) + Math.Abs(target.Height - boardShown.Height) > 0.5f) window.Dirty = true;
             else boardShown = target;
             return boardShown;
         }
 
-        public void Clicked() { Close(false); }
+        /// <summary>A click on the board (surface pixels). While it explains, or once it's all done, a click puts it away
+        /// (as it always has); during a check, it answers: a boxed part, an answer chip, skip, next or close.</summary>
+        public void Clicked(Point at)
+        {
+            if (closed) return;
+            double now = Now;
+            if (!Scene.InQuiz || Scene.Phase == "end")
+            {
+                string k = Scene.InQuiz ? Scene.HitTest(window.ToBoard(at)) : null;
+                if (k == null || k == "btn:close") Close(false);
+                return;
+            }
+            string key = Scene.HitTest(window.ToBoard(at));
+            if (key == null)
+            {
+                // blank paper: point them at the boxes (nothing else happens)
+                if (Scene.CheckKind == "tap" && (Scene.Phase == "ask" || Scene.Phase == "wrong")) { Scene.NudgeAt = now; window.Dirty = true; }
+                return;
+            }
+            Act(key, now);
+        }
     }
 
     /// <summary>The overlay: covers the monitor, draws the scene; fully transparent pixels let clicks through.</summary>
@@ -447,10 +626,25 @@ namespace Bestie
             KeepOnTop();
         }
 
+        /// <summary>A point on this window (surface pixels) in board units.</summary>
+        public PointF ToBoard(Point p)
+        {
+            float k = boardAt.Width / VisualScene.BoardW;
+            if (k <= 0) return new PointF(-1, -1);
+            return new PointF((p.X - boardAt.X) / k, (p.Y - boardAt.Y) / k);
+        }
+
         protected override void WndProc(ref Message m)
         {
             const int WM_LBUTTONUP = 0x0202, WM_RBUTTONUP = 0x0205;
-            if (m.Msg == WM_LBUTTONUP || m.Msg == WM_RBUTTONUP) { player.Clicked(); return; }
+            if (m.Msg == WM_LBUTTONUP || m.Msg == WM_RBUTTONUP)
+            {
+                long lp = m.LParam.ToInt64();
+                var at = new Point((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF));
+                if (m.Msg == WM_RBUTTONUP) player.Close(false);   // right-click: always away
+                else player.Clicked(at);
+                return;
+            }
             base.WndProc(ref m);
         }
 

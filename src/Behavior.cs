@@ -104,7 +104,7 @@ namespace Bestie
                 if (lastSample != DateTime.MinValue && (now - lastSample).TotalSeconds > 60)
                 {
                     if (!away) { Close(lastSample); away = true; awayFrom = lastSample; }
-                    SwitchCount.Saw(now, null, true);
+                    SwitchCount.Away(now);
                 }
                 lastSample = now;
                 if (curApp != null && now.Date != curFrom.Date) { string a = curApp, t = curTitle, s = curSite, c = curCat; Close(now.Date); Open(now.Date, a, t, s, c); }
@@ -117,7 +117,7 @@ namespace Bestie
                 double limit = watching ? 3 * 3600 : cat == "school" ? ReadingAwayAfter : AwayAfter;
                 if (idle >= limit)
                 {
-                    SwitchCount.Saw(now, null, true);
+                    SwitchCount.Away(now);
                     if (!away)
                     {
                         // they stopped when the input did, but never before what's already logged (idle can reach back past a sleep)
@@ -133,7 +133,7 @@ namespace Bestie
                     away = false;
                 }
                 Remember(now, app, site, title);
-                SwitchCount.Saw(now, app == "bestie" ? null : fg.ToInt64().ToString(CultureInfo.InvariantCulture) + "|" + tab, fg, cat, title, false);
+                SwitchCount.Saw(now, app, title, site, cat, false);
                 if (curApp == null || app != curApp || title != curTitle || site != curSite)
                 {
                     Close(now);
@@ -191,6 +191,14 @@ namespace Bestie
                 app = fresh ? s.App : null; site = fresh ? s.Site : null; title = fresh ? s.Title : null;
                 return fresh;
             }
+        }
+
+        /// <summary>Current plus the rough bucket (focus apps ask whether what's in front of them is a distraction).</summary>
+        public static bool Now(out string app, out string site, out string title, out string cat)
+        {
+            bool fresh = Current(out app, out site, out title);
+            cat = fresh ? Category(app, title, site) : null;
+            return fresh;
         }
 
         static void Open(DateTime at, string app, string title, string site, string cat)
@@ -510,7 +518,7 @@ namespace Bestie
                 }
                 else sb.Append("only after midnight");
                 sb.Append(", ").Append(Dur(use)).Append(" at the computer (").Append(Dur(active)).Append(" actively), stepped away ")
-                  .Append(d.Aways.Count(a => a.Secs >= 600)).Append("x for 10+ min, ").Append(Switches(d.Uses.Count / activeHours)).Append(", longest focus ")
+                  .Append(d.Aways.Count(a => a.Secs >= 600)).Append("x for 10+ min, ").Append(Switches(SwitchCount.Replay(d.Uses).Count, activeHours)).Append(", longest focus ")
                   .Append(Dur(LongestFocus(d.Uses).TotalSeconds));
                 if (late >= 300) sb.Append(", ").Append(Dur(late)).Append(" after 11 pm or before 4 am");
                 var dayCats = new Dictionary<string, double>();
@@ -558,7 +566,7 @@ namespace Bestie
                     double use = uses.Sum(s => s.Secs);
                     line = "their day so far (your behavior log; my_patterns has the full picture): at the computer since " + When.Clock(uses[0].From) + ", " + Dur(use)
                         + " in all; most time on " + Top(sites, 3, 0) + "; longest focus " + Dur(LongestFocus(uses).TotalSeconds) + "; "
-                        + Switches(uses.Count / Math.Max(use / 3600, 0.25)) + ".";
+                        + Switches(SwitchCount.Replay(uses).Count, Math.Max(use / 3600, 0.25)) + ".";
                 }
             }
             catch (Exception ex) { DebugLog.Write("behavior: today: " + ex.Message); }
@@ -576,7 +584,12 @@ namespace Bestie
             catch { return "just now"; }
         }
 
-        static string Switches(double perHour) { int n = (int)Math.Round(perHour); return n + (n == 1 ? " switch" : " switches") + " an hour"; }
+        /// <summary>Realm switches (coding to youtube, studying to instagram; moves inside a realm don't count, see SwitchCount).</summary>
+        static string Switches(int count, double hours)
+        {
+            double perHour = count / Math.Max(hours, 0.25);
+            return count + (count == 1 ? " realm switch" : " realm switches") + " (" + perHour.ToString(perHour < 10 ? "0.#" : "0", CultureInfo.InvariantCulture) + " an hour)";
+        }
         static DateTime Min(DateTime a, DateTime b) { return a < b ? a : b; }
         static DateTime Max(DateTime a, DateTime b) { return a > b ? a : b; }
 
